@@ -62,24 +62,27 @@ async function board(value) {
   return getRankBoard(patch, rank, heroes);
 }
 
-function parseLineup(radiantValue, direValue, rankValue) {
+function parseLineup(radiantValue, direValue, rankValue, positionsValue) {
+  if (positionsValue != null && positionsValue !== '1') throw new LookupError('按位置模式的参数必须是 positions=1');
+  const positions = positionsValue === '1';
   function team(value, name) {
     const text = clean(value);
-    if (!text) return [];
+    if (!text && !positions) return [];
     if (text.length > 80) throw new LookupError(`${name}最多可选 5 位英雄`);
     const ids = text.split(',').map(clean);
+    if (positions && ids.length !== 5) throw new LookupError(`${name}需要 5 个号码位，空位用 0 表示`);
     if (ids.length > 5) throw new LookupError(`${name}最多可选 5 位英雄`);
-    if (ids.some(id => !/^[1-9]\d{0,5}$/.test(id))) throw new LookupError(`${name}的英雄 ID 无效`);
-    return ids.map(Number);
+    if (ids.some(id => !(positions && id === '0') && !/^[1-9]\d{0,5}$/.test(id))) throw new LookupError(`${name}的英雄 ID 无效`);
+    return ids.map(id => id === '0' ? null : Number(id));
   }
   const radiant = team(radiantValue, '天辉');
   const dire = team(direValue, '夜魇');
-  const all = [...radiant, ...dire];
+  const all = [...radiant, ...dire].filter(id => id !== null);
   if (!all.length) throw new LookupError('请至少选择一位英雄');
   if (new Set(all).size !== all.length) throw new LookupError('同一个英雄只能占一个槽位');
   const text = clean(rankValue);
   if (text && !/^[1-7]$/.test(text)) throw new LookupError('阵容段位可留空，或选择 1–7 的对局平均勋章');
-  return { radiant, dire, rank: text ? Number(text) : null };
+  return { radiant, dire, rank: text ? Number(text) : null, positions };
 }
 
 function getUnique(params, name) {
@@ -91,15 +94,15 @@ function getUnique(params, name) {
 async function lineup(selection, data) {
   const heroes = data?.heroes ?? await getHeroes();
   const known = new Set(heroes.map(hero => hero.id));
-  const unknown = [...selection.radiant, ...selection.dire].find(id => !known.has(id));
+  const unknown = [...selection.radiant, ...selection.dire].find(id => id !== null && !known.has(id));
   if (unknown !== undefined) throw new LookupError(`当前英雄目录中没有 ID ${unknown}`);
   return getLineupStats(data?.patch ?? await getPatch(), selection);
 }
 
-function refreshSelection(query, rank, radiant, dire) {
-  if (radiant != null || dire != null) {
+function refreshSelection(query, rank, radiant, dire, positions) {
+  if (radiant != null || dire != null || positions != null) {
     if (query != null) throw new LookupError('一次只能刷新一个英雄、段位榜或阵容');
-    return { lineup: parseLineup(radiant, dire, rank) };
+    return { lineup: parseLineup(radiant, dire, rank, positions) };
   }
   if (query != null && rank != null) throw new LookupError('一次只能刷新一个英雄、段位榜或阵容');
   if (query != null) {
@@ -162,7 +165,7 @@ export function makeServer({ refreshCooldownMs = 6000 } = {}) {
           return json({ error: '刷新只接受本机同源请求' }, 403);
         }
         const params = url.searchParams;
-        const selection = refreshSelection(...['q', 'rank', 'radiant', 'dire'].map(name => getUnique(params, name)));
+        const selection = refreshSelection(...['q', 'rank', 'radiant', 'dire', 'positions'].map(name => getUnique(params, name)));
         const key = JSON.stringify(selection);
         if (runningRefresh) {
           if (runningRefresh.key !== key) return json({ error: '另一项刷新还在进行，请稍后再试' }, 409);
@@ -186,7 +189,7 @@ export function makeServer({ refreshCooldownMs = 6000 } = {}) {
       if (url.pathname === '/api/lookup') return json(await lookup(url.searchParams.get('q')));
       if (url.pathname === '/api/rank') return json(await board(url.searchParams.get('rank')));
       if (url.pathname === '/api/lineup') {
-        const selection = parseLineup(...['radiant', 'dire', 'rank'].map(name => getUnique(url.searchParams, name)));
+        const selection = parseLineup(...['radiant', 'dire', 'rank', 'positions'].map(name => getUnique(url.searchParams, name)));
         return json(await lineup(selection));
       }
       if (url.pathname === '/favicon.ico') { res.writeHead(204); return res.end(); }
@@ -274,14 +277,14 @@ export function serveLocal({ port, autoOpen = false, openPage = openDefaultBrows
   });
   return server.listen(port, localHost, () => {
     const url = `http://${localHost}:${server.address().port}`;
-    console.log(`Dota 2 中文查询：${url} （关闭终端或按 Ctrl+C 停止）`);
+    console.log(`Dota 2 中文查询工具：${url} （关闭终端或按 Ctrl+C 停止）`);
     if (autoOpen) openPage(url);
   });
 }
 
 export async function main(args) {
   if (!args.length || args.includes('--help') || args.includes('-h')) {
-    console.log('Dota 2 中文查询 | Node.js 22+\n  node dota.mjs --serve              启动本机网页（127.0.0.1:3032）\n  node dota.mjs --serve --open       服务就绪后自动打开浏览器\n  node dota.mjs 蓝猫                 查英雄\n  node dota.mjs --rank 传奇          查段位榜\n  node dota.mjs --refresh [蓝猫]     单次检查最新版本，可立即查询指定英雄\n  node dota.mjs --refresh --rank 4   单次检查版本并重新查询段位榜\n  查询与刷新可加 --json 输出结构化数据');
+    console.log('Dota 2 中文查询工具 | Node.js 22+\n  node dota.mjs --serve              启动本机网页（127.0.0.1:3032）\n  node dota.mjs --serve --open       服务就绪后自动打开浏览器\n  node dota.mjs 蓝猫                 查英雄\n  node dota.mjs --rank 传奇          查段位榜\n  node dota.mjs --refresh [蓝猫]     单次检查最新版本，可立即查询指定英雄\n  node dota.mjs --refresh --rank 4   单次检查版本并重新查询段位榜\n  查询与刷新可加 --json 输出结构化数据');
     return;
   }
   if (args[0] === '--serve') {

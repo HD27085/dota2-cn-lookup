@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101115">
-  <meta name="description" content="查询 Dota 2 英雄的段位胜率、逐次加点和分时装备数据。">
-  <title>刀塔战术库 · Dota 2 数据工具</title>
+  <meta name="description" content="Dota 2 中文查询工具：查询当前补丁英雄胜率、技能加点、装备购入率和自定义阵容胜率。">
+  <title>Dota 2 中文查询工具</title>
   <link rel="stylesheet" href="./style.css">
   <script src="./app.js" defer></script>
 </head>
@@ -29,9 +29,9 @@
   <a class="skip-link" href="#main">跳到主要内容</a>
   <header class="topbar">
     <div class="frame topbar-inner">
-      <button id="home-button" class="brand" type="button" aria-label="刀塔战术库首页">
+      <button id="home-button" class="brand" type="button" aria-label="Dota 2 中文查询工具首页">
         <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#icon-brand"/></svg></span>
-        <span class="brand-wordmark"><strong>刀塔战术库</strong><span>DOTA 2 FIELD GUIDE</span></span>
+        <span class="brand-wordmark"><strong>Dota 2 中文查询工具</strong><span>英雄 · 段位 · 阵容</span></span>
       </button>
       <nav class="primary-nav" aria-label="主导航">
         <button id="nav-heroes" type="button" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>英雄查询</button>
@@ -233,7 +233,13 @@
           <span class="panel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-lineup"/></svg></span>
           <div><p class="section-code">MATCH LAB / LINEUP</p><h1 id="lineup-title" tabindex="-1">阵容胜率</h1><p class="panel-copy">统计当前补丁标准排位：所选英雄须在指定阵营同场出现，其余英雄任意。</p></div>
         </header>
-        <p id="lineup-instructions" class="lineup-instructions">拖放英雄到任意槽位，或先点选英雄，再点目标槽位。已选英雄可以移动或交换。槽号仅用于摆放，不代表 1–5 号位。</p>
+        <div class="lineup-mode-bar" role="group" aria-label="选择阵容匹配方式" aria-describedby="lineup-mode-note">
+          <button id="lineup-mode-any" type="button" class="outline-button lineup-mode-button" aria-pressed="true">不限位置<span>默认</span></button>
+          <button id="lineup-mode-position" type="button" class="outline-button lineup-mode-button" aria-pressed="false">按位置<span class="lineup-trial-tag">试用版</span></button>
+        </div>
+        <p id="lineup-mode-note" class="lineup-mode-note">不限位置：槽号仅用于摆放，不代表 1–5 号位。</p>
+        <p id="lineup-trial-note" class="lineup-trial-note" hidden>位置来自前期回放的保守推断，不是 Valve 排队时记录的正式位置。空槽不限；证据不足的对局不计入胜率。</p>
+        <p id="lineup-instructions" class="lineup-instructions">拖放英雄到任意槽位，或先点选英雄，再点目标槽位。已选英雄可以移动或交换。</p>
         <div class="lineup-workspace">
           <section class="lineup-pool" aria-labelledby="lineup-pool-title">
             <div class="lineup-subheading"><h2 id="lineup-pool-title">英雄池</h2><span id="lineup-pool-count" class="sample-badge"></span></div>
@@ -277,7 +283,7 @@
   </main>
 
   <footer class="site-footer frame">
-    <p><svg class="icon" aria-hidden="true"><use href="#icon-brand"/></svg><span>刀塔战术库</span><span class="footer-divider" aria-hidden="true">·</span><span>Dota 2 独立数据工具</span></p>
+    <p><svg class="icon" aria-hidden="true"><use href="#icon-brand"/></svg><span>Dota 2 中文查询工具</span><span class="footer-divider" aria-hidden="true">·</span><span>独立数据工具</span></p>
     <p id="patch-since" hidden></p>
   </footer>
 </body>

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { resolveHero, makeServer, serveLocal, localHost } from './dota.mjs';
+import { inferMatchPositions } from './positions.mjs';
 import { chooseCutoff, clearMetadataCaches, latestPatch, findHeroes, memoize } from './sources.mjs';
 import { abilityLabels, clearStatsCaches, immortalPlayers, isRankedDetail, itemStats, skillStats, rate } from './stats.mjs';
 
@@ -356,4 +357,93 @@ test('阵容匹配按指定阵营取交集，不受槽位顺序影响，并跟�
   assert.equal(refreshed.lineup.patch.since, 220_000);
   assert.deepEqual([refreshed.lineup.rank, refreshed.lineup.matches, refreshed.lineup.radiantRate], [4, 1, 0]);
   assert.equal((await query('?radiant=61,2&dire=80')).patch.name, '7.41a');
+});
+
+function roleFixture(ids, dire = false) {
+  const lanes = [1, 2, 3, 3, 1];
+  const lhEarly = [22, 20, 15, 3, 4];
+  const lhLate = [60, 51, 42, 8, 9];
+  return ids.map((hero_id, i) => ({ hero_id, player_slot: (dire ? 128 : 0) + 4 - i, lane_role: lanes[i],
+    times: [0, 60, 300, 600], lh_t: [0, 1, lhEarly[i], lhLate[i]], gold_t: [600, 800, 1200, lhLate[i] * 45 + 1300] }));
+}
+
+test('前期位置推断区分同路核心和辅助，不用结算经济或座位硬猜', () => {
+  const radiant = [61, 2, 5, 6, 7], dire = [80, 8, 9, 10, 11];
+  const players = [...roleFixture(radiant), ...roleFixture(dire, true)];
+  const before = inferMatchPositions(players);
+  assert.deepEqual(radiant.map(id => before.radiant.get(id)), [1, 2, 3, 4, 5]);
+  assert.deepEqual(dire.map(id => before.dire.get(id)), [1, 2, 3, 4, 5]);
+  assert.deepEqual(inferMatchPositions(players.toReversed().map(p => ({ ...p, total_gold: p.hero_id * 1000 }))), before);
+  players[3].is_roaming = true;
+  assert.deepEqual(radiant.map(id => inferMatchPositions(players).radiant.get(id)), [1, 2, 3, undefined, undefined]);
+  players[0].times = [0, 60, 301, 600];
+  assert.equal(inferMatchPositions(players).radiant.size, 0);
+  assert.equal(inferMatchPositions(players).dire.size, 5);
+  players[0].player_slot = players[1].player_slot;
+  assert.equal(inferMatchPositions(players), null);
+});
+
+test('阵容位置试用接口只汇总明确匹配位置的对局，位置变动复用样本，刷新跟随新补丁', async t => {
+  clearMetadataCaches(); clearStatsCaches();
+  t.after(() => { clearMetadataCaches(); clearStatsCaches(); });
+  const actualFetch = globalThis.fetch;
+  const radiant = [61, 2, 5, 6, 7], dire = [80, 8, 9, 10, 11];
+  const candidateIds = Array.from({ length: 25 }, (_, i) => i + 501);
+  let newPatch = false, calls = 0, detailCalls = 0;
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input);
+    if (url.pathname.endsWith('herolist')) return Response.json({ result: { data: { heroes: [...radiant, ...dire].map(id => ({ id, name: `npc_dota_hero_h${id}`, name_loc: `测试英雄${id}`, name_english_loc: `Hero ${id}` })) } } });
+    if (url.pathname.endsWith('patchnoteslist')) return Response.json({ patches: [{ patch_number: newPatch ? '7.41a' : '7.41', patch_timestamp: newPatch ? 200_000 : 100_000 }] });
+    if (url.hostname === 'api.steampowered.com') return Response.json({ appnews: { newsitems: [{ title: `${newPatch ? '7.41a' : '7.41'} Gameplay Patch`, date: newPatch ? 220_000 : 130_000 }] } });
+    if (url.pathname.endsWith('/parsedMatches')) return Response.json([{ match_id: newPatch ? 601 : 523 }]);
+    if (url.pathname.endsWith('/explorer')) {
+      calls++;
+      const sql = url.searchParams.get('sql');
+      assert.match(sql, /^SELECT match_id FROM public_matches/);
+      assert.match(sql, /61=ANY\(radiant_team\) AND 80=ANY\(dire_team\)/);
+      assert.match(sql, new RegExp(`start_time >= ${newPatch ? 220000 : 130000}`));
+      if (newPatch) assert.match(sql, /AND avg_rank_tier>=40 AND avg_rank_tier<50/);
+      assert.match(sql, new RegExp(`ORDER BY \\(match_id IN \\(${newPatch ? 601 : 523}\\)\\) DESC, match_id DESC LIMIT 25$`));
+      return Response.json({ rows: (newPatch ? [601] : [523, ...candidateIds.toReversed().filter(id => id !== 523)]).map(match_id => ({ match_id })) });
+    }
+    const matchId = Number(url.pathname.match(/\/matches\/(\d+)$/)?.[1]);
+    if (matchId) {
+      detailCalls++;
+      if (matchId === 521) return Response.json({}, { status: 503 });
+      const players = [...roleFixture(matchId === 523 ? [5, 2, 61, 6, 7] : radiant), ...roleFixture(dire, true)];
+      if (![523, 524, 525, 601].includes(matchId)) for (const p of players) delete p.lh_t;
+      return Response.json({ match_id: matchId, start_time: newPatch ? 230_000 : 150_000, duration: 2300,
+        lobby_type: 7, game_mode: 22, radiant_win: matchId === 525, players });
+    }
+    throw new Error(`Unexpected upstream ${url.hostname}${url.pathname}`);
+  });
+  const server = makeServer({ refreshCooldownMs: 0 }).listen(0, localHost);
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const root = `http://${localHost}:${server.address().port}`;
+  const get = suffix => actualFetch(root + '/api/lineup?' + suffix);
+  const direArg = '&dire=80,0,0,0,0';
+  const first = 'positions=1&radiant=61,0,0,0,0' + direArg;
+  for (const bad of ['positions=0&radiant=61', 'positions=1&radiant=61', 'positions=1&radiant=61,0,0,0,0',
+    'positions=1&radiant=0,0,0,0,0&dire=0,0,0,0,0', 'positions=1&radiant=61,61,0,0,0' + direArg,
+    'positions=1&radiant=999,0,0,0,0' + direArg, first + '&positions=1', first + '&rank=8', 'radiant=61,0']) {
+    assert.equal((await get(bad)).status, 400, bad);
+  }
+  const response = await get(first);
+  const stats = await response.json();
+  assert.equal(response.status, 200, stats.error);
+  assert.deepEqual([stats.mode, stats.trial, stats.radiant, stats.dire], ['position', true, [61, null, null, null, null], [80, null, null, null, null]]);
+  assert.deepEqual([stats.matches, stats.radiantWins, stats.direWins, stats.radiantRate], [2, 1, 1, 50]);
+  assert.deepEqual(stats.sample, { limit: 24, candidates: 24, classified: 3, mismatched: 1, unclassified: 20, failed: 1, capped: true });
+  const swap = await (await get('positions=1&radiant=0,0,61,0,0' + direArg)).json();
+  assert.deepEqual([swap.matches, swap.radiantWins, swap.radiantRate, swap.sample.mismatched], [1, 0, 0, 2]);
+  const noMatch = await (await get('positions=1&radiant=0,0,0,0,61' + direArg)).json();
+  assert.deepEqual([noMatch.matches, noMatch.radiantRate, noMatch.sample.classified], [0, null, 3]);
+  assert.deepEqual([calls, detailCalls], [1, 24]);
+  newPatch = true;
+  const refresh = await actualFetch(root + '/api/refresh?' + first + '&rank=4', { method: 'POST', headers: { Origin: root } });
+  const update = await refresh.json();
+  assert.equal(refresh.status, 200, update.error);
+  assert.deepEqual([update.patch.name, update.lineup.patch.name, update.lineup.trial, update.lineup.rank, update.lineup.direWins], ['7.41a', '7.41a', true, 4, 1]);
+  assert.equal(update.lineup.sample.capped, false);
 });

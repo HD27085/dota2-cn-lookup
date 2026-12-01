@@ -58,7 +58,7 @@ img { max-inline-size: 100%; }
 .brand-mark { display: grid; place-items: center; inline-size: 38px; block-size: 38px; color: var(--accent); border: 1px solid #66473c; border-radius: 9px; background: linear-gradient(150deg, #30221f, #211c1d); }
 .brand-mark .icon { font-size: 28px; }
 .brand-wordmark { display: grid; gap: 2px; line-height: 1.2; }
-.brand-wordmark strong { font-size: 16px; letter-spacing: .085em; }
+.brand-wordmark strong { font-size: 16px; letter-spacing: .02em; }
 .brand-wordmark > span { color: var(--quiet); font: 600 9px/1.25 var(--mono); letter-spacing: .11em; }
 .primary-nav { align-self: stretch; display: flex; align-items: stretch; gap: clamp(12px, 2.6vw, 32px); }
 .primary-nav button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; position: relative; padding: 8px 2px; border: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 650; white-space: nowrap; }
@@ -291,7 +291,23 @@ kbd { display: inline-flex; min-inline-size: 17px; min-block-size: 17px; align-i
 .lineup-view { display: grid; gap: 16px; }
 .lineup-view > .data-panel { min-inline-size: 0; }
 .lineup-view h1 { font-size: clamp(24px, 4vw, 33px); }
-.lineup-instructions { margin-block: -3px 13px; color: var(--muted); font-size: 13px; }
+.lineup-mode-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block-end: 7px; }
+.lineup-mode-button { min-block-size: 36px; gap: 6px; }
+.lineup-mode-button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-bright); background: var(--accent-surface); }
+.lineup-mode-button > span, .lineup-trial-tag { font-size: 10px; line-height: 1.35; }
+.lineup-mode-button > span:not(.lineup-trial-tag) { color: var(--quiet); }
+.lineup-trial-tag { display: inline-flex; align-items: center; border: 1px solid #765a48; border-radius: 4px; padding: 1px 4px; background: var(--accent-surface); color: var(--accent-bright); white-space: nowrap; }
+.lineup-mode-note, .lineup-trial-note, .lineup-instructions { color: var(--muted); font-size: 13px; }
+.lineup-trial-note { margin-block: 5px; border-inline-start: 2px solid var(--accent); padding-inline-start: 8px; color: var(--text); }
+.lineup-instructions { margin-block: 5px 13px; }
+.lineup-view.is-position-mode .lineup-slot-number { color: var(--team-color); font-family: var(--sans); white-space: nowrap; }
+.lineup-result-summary > .lineup-trial-tag { color: var(--accent-bright); }
+.lineup-coverage { display: grid; gap: 5px; margin-block: 9px; padding: 9px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--surface-deep); }
+.lineup-coverage h3 { font-size: 13px; }
+.lineup-coverage dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(105px, 100%), 1fr)); gap: 6px; margin: 0; }
+.lineup-coverage dl > div { border-inline-start: 1px solid var(--line); padding-inline-start: 7px; }
+.lineup-coverage dt, .lineup-coverage p { color: var(--muted); font-size: 12px; }
+.lineup-coverage dd { margin: 0; font: 650 14px/1.5 var(--mono); }
 .lineup-workspace { display: grid; grid-template-columns: minmax(250px, .76fr) minmax(0, 1.24fr); gap: 12px; align-items: start; }
 .lineup-pool, .lineup-team { border: 1px solid var(--line); border-radius: 11px; padding: 12px; background: var(--surface-deep); min-inline-size: 0; }
 .lineup-pool, .lineup-field { display: grid; gap: 9px; min-inline-size: 0; }
@@ -338,7 +354,7 @@ kbd { display: inline-flex; min-inline-size: 17px; min-block-size: 17px; align-i
 .lineup-submit-row .search-submit { min-block-size: 42px; }
 .lineup-result-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 9px; margin-block-end: 9px; }
 .lineup-result-summary strong { color: var(--text); }
-.lineup-result-summary > span:not(.sample-flag) { color: var(--muted); font-size: 12px; }
+.lineup-result-summary > span:not(.sample-flag, .lineup-trial-tag) { color: var(--muted); font-size: 12px; }
 .lineup-result-teams { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-block: 8px; }
 .lineup-team-result { display: grid; gap: 3px; padding: 10px; border: 1px solid var(--line); border-block-start: 2px solid var(--team-color); border-radius: 8px; background: var(--surface-deep); }
 .lineup-team-result h3 { font-size: 14px; }
