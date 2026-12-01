@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { stdout } from 'node:process';
@@ -192,17 +193,57 @@ function printBoard(data) {
   printTable(data.rows.map(r => ({ 英雄: r.hero.zh, 胜率: percent(r.rate), 胜场: number(r.wins), 样本: number(r.picks) })));
 }
 
+function openDefaultBrowser(url) {
+  // `url` is built from the loopback address and the port actually bound by the server.
+  const windows = process.platform === 'win32';
+  const [program, args] = windows ? [process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'start', '""', url]]
+    : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  const warning = () => console.warn(`无法自动打开浏览器，请手动访问 ${url}`);
+  const child = spawn(program, args, { stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: windows });
+  child.once('error', warning);
+  child.once('exit', code => { if (code !== 0) warning(); });
+  child.unref();
+}
+
+export function serveLocal({ port, autoOpen = false, openPage = openDefaultBrowser, terminal = process }) {
+  const server = makeServer();
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  if (process.platform === 'win32') signals.push('SIGBREAK');
+  let stopping = false;
+  function stop() {
+    if (stopping) return;
+    stopping = true;
+    server.close(() => terminal.exit(0));
+    // Also drop active requests, which may be waiting on an upstream service.
+    server.closeAllConnections();
+  }
+  function removeHandlers() {
+    for (const signal of signals) terminal.removeListener(signal, stop);
+  }
+  for (const signal of signals) terminal.on(signal, stop);
+  server.once('close', removeHandlers);
+  server.once('error', error => {
+    removeHandlers();
+    console.error(`启动失败：${error.code === 'EADDRINUSE' ? `端口 ${port} 已被占用` : error.message}`);
+    terminal.exitCode = 1;
+  });
+  return server.listen(port, localHost, () => {
+    const url = `http://${localHost}:${server.address().port}`;
+    console.log(`Dota 2 中文查询：${url} （关闭终端或按 Ctrl+C 停止）`);
+    if (autoOpen) openPage(url);
+  });
+}
+
 export async function main(args) {
   if (!args.length || args.includes('--help') || args.includes('-h')) {
-    console.log('Dota 2 中文查询 | Node.js 22+\n  node dota.mjs --serve              启动本机网页（127.0.0.1:3032）\n  node dota.mjs 蓝猫                 查英雄\n  node dota.mjs --rank 传奇          查段位榜\n  node dota.mjs --refresh [蓝猫]     单次检查最新版本，可立即查询指定英雄\n  node dota.mjs --refresh --rank 4   单次检查版本并重新查询段位榜\n  查询与刷新可加 --json 输出结构化数据');
+    console.log('Dota 2 中文查询 | Node.js 22+\n  node dota.mjs --serve              启动本机网页（127.0.0.1:3032）\n  node dota.mjs --serve --open       服务就绪后自动打开浏览器\n  node dota.mjs 蓝猫                 查英雄\n  node dota.mjs --rank 传奇          查段位榜\n  node dota.mjs --refresh [蓝猫]     单次检查最新版本，可立即查询指定英雄\n  node dota.mjs --refresh --rank 4   单次检查版本并重新查询段位榜\n  查询与刷新可加 --json 输出结构化数据');
     return;
   }
   if (args[0] === '--serve') {
     const port = Number(process.env.PORT || 3032);
-    if (!Number.isInteger(port) || port < 1024 || port > 65535 || args.length > 1) throw new LookupError('请用 PORT 环境变量设置 1024–65535 内的端口');
-    const server = makeServer();
-    server.once('error', error => { console.error(`启动失败：${error.code === 'EADDRINUSE' ? `端口 ${port} 已被占用` : error.message}`); process.exitCode = 1; });
-    server.listen(port, localHost, () => console.log(`Dota 2 中文查询：http://${localHost}:${port} （Ctrl+C 退出）`));
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new LookupError('请用 PORT 环境变量设置 1024–65535 内的端口');
+    if (args.length > 2 || (args.length === 2 && args[1] !== '--open')) throw new LookupError('启动用法：node dota.mjs --serve [--open]');
+    serveLocal({ port, autoOpen: args[1] === '--open' });
     return;
   }
   const asJson = args.includes('--json');

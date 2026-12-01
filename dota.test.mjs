@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
-import { resolveHero, makeServer, localHost } from './dota.mjs';
+import { EventEmitter, once } from 'node:events';
+import { resolveHero, makeServer, serveLocal, localHost } from './dota.mjs';
 import { chooseCutoff, latestPatch, findHeroes, memoize } from './sources.mjs';
 import { abilityLabels, immortalPlayers, isRankedDetail, itemStats, skillStats, rate } from './stats.mjs';
 
@@ -117,6 +117,54 @@ test('装备在节点内按场去重、只统计达到节点且有购买日志�
   assert.equal(stats.items[2].items.find(x => x.key === 'blink').rate, 100);
   assert.equal(stats.items[3].total, 0);
   assert.equal(stats.items.flatMap(x => x.items).some(x => x.key === 'recipe_blink'), false);
+});
+
+function mockTerminal() {
+  const terminal = new EventEmitter();
+  terminal.exit = code => terminal.emit('exit', code);
+  return terminal;
+}
+
+test('一键启动只在地址可用后打开网页；终端关闭或 Ctrl+C 后释放端口', async t => {
+  for (const signal of ['SIGHUP', 'SIGINT']) {
+    const terminal = mockTerminal();
+    const opened = [];
+    const server = serveLocal({ port: 0, autoOpen: true, openPage: url => opened.push(url), terminal });
+    t.after(() => { server.close(); server.closeAllConnections(); });
+    assert.deepEqual(opened, []);
+    await once(server, 'listening');
+    const { port } = server.address();
+    assert.deepEqual(opened, [`http://${localHost}:${port}`]);
+    const response = await fetch(opened[0]);
+    assert.equal(response.status, 200);
+    await response.text();
+    const exited = once(terminal, 'exit');
+    terminal.emit(signal);
+    assert.deepEqual(await exited, [0]);
+    assert.equal(server.listening, false);
+    assert.equal(terminal.listenerCount(signal), 0);
+    const rebound = makeServer().listen(port, localHost);
+    t.after(() => rebound.close());
+    await once(rebound, 'listening');
+  }
+});
+
+test('不开浏览器模式保留；如果端口被占用，不打开网页也不停止原服务', async t => {
+  const openPage = t.mock.fn();
+  const owner = serveLocal({ port: 0, openPage, terminal: mockTerminal() });
+  t.after(() => owner.close());
+  await once(owner, 'listening');
+  const { port } = owner.address();
+  const terminal = mockTerminal();
+  const log = t.mock.method(console, 'error', () => {});
+  const duplicate = serveLocal({ port, autoOpen: true, openPage, terminal });
+  const [error] = await once(duplicate, 'error');
+  assert.equal(error.code, 'EADDRINUSE');
+  assert.equal(terminal.exitCode, 1);
+  assert.equal(terminal.listenerCount('SIGHUP'), 0);
+  assert.match(log.mock.calls[0].arguments[0], /端口 .* 已被占用/);
+  assert.equal(openPage.mock.callCount(), 0);
+  assert.equal(owner.listening, true);
 });
 
 test('本地 HTTP：浏览器首页、错误校验、真实接口形状（隔离网络）', async t => {

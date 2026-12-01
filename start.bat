@@ -6,5 +6,5 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-node dota.mjs --serve
+node dota.mjs --serve --open
 if errorlevel 1 pause
