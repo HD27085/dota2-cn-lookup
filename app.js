@@ -10,6 +10,12 @@
   const rankResults = $('rank-results');
   const refreshButton = $('refresh-button');
   const skillPreferenceKey = 'dota2-field-guide:skill-mode';
+  const lineupDraftKey = 'dota2-field-guide:lineup';
+  const lineupSides = ['radiant', 'dire'];
+  const lineupLabels = { radiant: '天辉', dire: '夜魇' };
+  const lineupSize = 5;
+  const lineupSlots = { radiant: [], dire: [] };
+  let lineupPoolButtons = [];
   const rankNames = ['', '先锋', '卫士', '中军', '统帅', '传奇', '万古流芳', '超凡入圣', '冠绝一世'];
   const counts = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
   const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -17,6 +23,8 @@
     route: { view: 'home' }, controller: null, refreshController: null, lastRank: 1,
     catalog: [], catalogStatus: 'loading', catalogPatch: null, catalogVersion: 0, routePatch: null,
     skillMode: loadSkillPreference(), editVersion: 0, composing: false, combo: { matches: [], active: -1, dismissed: false },
+    lineup: { draft: loadLineupDraft(), heroes: new Map(), selected: null, dragged: null, poolFocus: null,
+      revision: 0, generation: 0, submitted: null, result: null, phase: 'idle', error: '' },
   };
 
   function loadSkillPreference() {
@@ -235,7 +243,7 @@
     }));
   }
 
-  function catalogMatches(query) {
+  function catalogMatches(query, limit = 7) {
     const term = fold(query);
     if (!term) return [];
     const joined = compact(term);
@@ -252,7 +260,7 @@
         if (!best || score < best.score) best = { hero, score, alias: key.alias ? key.value : '' };
       }
       return best ? [best] : [];
-    }).sort((a, b) => a.score - b.score).slice(0, 7);
+    }).sort((a, b) => a.score - b.score).slice(0, limit);
   }
 
   function queryButton(hero, className) {
@@ -278,6 +286,11 @@
     state.catalogPatch = patch;
     state.catalog = searchIndex(records);
     state.catalogStatus = records.length ? 'ready' : 'empty';
+    state.lineup.heroes = new Map();
+    for (const hero of records) {
+      const id = Number(hero.id);
+      if (Number.isSafeInteger(id) && id > 0 && !state.lineup.heroes.has(id)) state.lineup.heroes.set(id, hero);
+    }
     renderQuickHeroes(records);
     updateCatalogStatus();
   }
@@ -289,6 +302,11 @@
       ? '英雄目录暂无内容，仍可输入名字直接查询。'
       : '暂时无法加载英雄目录，仍可输入名字直接查询。';
     updatePatch();
+    if (state.route.view === 'lineup') {
+      renderLineupPool();
+      renderLineupSlots();
+      renderLineupResults();
+    }
     if (document.activeElement === input && !state.combo.dismissed && !state.composing) updateSuggestions();
   }
 
@@ -389,14 +407,14 @@
   }
 
   function showScreen(screen) {
+    $('hero-spotlight').hidden = screen === 'lineup';
     $('landing').hidden = screen !== 'home';
     $('lookup-feedback').hidden = screen !== 'feedback';
     $('hero-view').hidden = screen !== 'hero';
     $('rank-view').hidden = screen !== 'board';
-    const isBoard = screen === 'board';
-    $('nav-board').removeAttribute('aria-current');
-    $('nav-heroes').removeAttribute('aria-current');
-    (isBoard ? $('nav-board') : $('nav-heroes')).setAttribute('aria-current', 'page');
+    $('lineup-view').hidden = screen !== 'lineup';
+    for (const id of ['nav-board', 'nav-heroes', 'nav-lineup']) $(id).removeAttribute('aria-current');
+    $(screen === 'board' ? 'nav-board' : screen === 'lineup' ? 'nav-lineup' : 'nav-heroes').setAttribute('aria-current', 'page');
   }
 
   function showFeedback(title, detail, { suggestions = [], retry = false, pending = false } = {}) {
@@ -928,8 +946,386 @@
     }
   }
 
+  function loadLineupDraft() {
+    let stored;
+    try { stored = JSON.parse(window.localStorage.getItem(lineupDraftKey)); } catch { /* Start with empty slots. */ }
+    const seen = new Set();
+    const draft = { rank: Number.isInteger(stored?.rank) && stored.rank >= 1 && stored.rank <= 7 ? stored.rank : null };
+    for (const side of lineupSides) {
+      draft[side] = Array.from({ length: lineupSize }, (_, index) => {
+        const id = stored?.[side]?.[index];
+        if (!Number.isSafeInteger(id) || id <= 0 || seen.has(id)) return null;
+        seen.add(id);
+        return id;
+      });
+    }
+    return draft;
+  }
+
+  function lineupSnapshot() {
+    const { draft } = state.lineup;
+    const snapshot = { rank: draft.rank };
+    for (const side of lineupSides) snapshot[side] = draft[side].filter(id => id !== null).sort((a, b) => a - b);
+    snapshot.size = snapshot.radiant.length + snapshot.dire.length;
+    snapshot.key = JSON.stringify([snapshot.radiant, snapshot.dire, snapshot.rank]);
+    return snapshot;
+  }
+
+  function lineupParams(snapshot) {
+    const params = new URLSearchParams();
+    for (const side of lineupSides) if (snapshot[side].length) params.set(side, snapshot[side].join(','));
+    if (snapshot.rank !== null) params.set('rank', String(snapshot.rank));
+    return params;
+  }
+
+  function lineupLocation(id) {
+    if (id === null) return null;
+    for (const side of lineupSides) {
+      const index = state.lineup.draft[side].indexOf(id);
+      if (index >= 0) return { side, index };
+    }
+    return null;
+  }
+
+  function lineupHeroName(id) {
+    return nameOf(state.lineup.heroes.get(id) || { id });
+  }
+
+  function lineupPortrait(node, id) {
+    const hero = state.lineup.heroes.get(id);
+    const slug = text(hero?.slug);
+    const url = text(hero?.image) || (slug ? `https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/${encodeURIComponent(slug)}.png` : '');
+    picture(node, id === null ? 'lineup' : 'brand', url, true);
+    const image = node.querySelector('img');
+    if (image) image.draggable = false;
+  }
+
+  function chooseLineupHero(id) {
+    const lineup = state.lineup;
+    lineup.selected = lineup.selected === id ? null : id;
+    $('lineup-selection').textContent = lineup.selected === null
+      ? '已取消点选。'
+      : `已点选${lineupHeroName(id)}，请选择目标槽位。`;
+    renderLineupSlots();
+    updateLineupPoolButtons();
+  }
+
+  function changeLineup(change, announcement) {
+    const lineup = state.lineup;
+    const before = lineupSnapshot();
+    change(lineup.draft);
+    const after = lineupSnapshot();
+    if (before.key !== after.key) {
+      lineup.revision += 1;
+      if (state.route.view === 'lineup') {
+        state.controller?.abort();
+        state.controller = null;
+        state.routePatch = null;
+        updatePatch();
+      }
+      lineup.submitted = null;
+      lineup.result = null;
+      lineup.error = '';
+      lineup.phase = after.size ? 'dirty' : 'idle';
+    }
+    lineup.selected = null;
+    try { window.localStorage.setItem(lineupDraftKey, JSON.stringify(lineup.draft)); } catch { /* In-page draft is still kept. */ }
+    $('lineup-selection').textContent = announcement;
+    renderLineupSlots();
+    updateLineupPoolButtons();
+    renderLineupResults();
+  }
+
+  function putLineupHero(id, side, index) {
+    const source = lineupLocation(id);
+    if ((!source && !state.lineup.heroes.has(id)) || (source?.side === side && source.index === index)) return false;
+    const replaced = state.lineup.draft[side][index];
+    const destination = `${lineupLabels[side]}槽位 ${index + 1}`;
+    const action = source && replaced !== null ? '已交换至' : '已放入';
+    const note = !source && replaced !== null ? `，替换了${lineupHeroName(replaced)}` : '';
+    changeLineup(draft => {
+      if (source) draft[source.side][source.index] = replaced;
+      draft[side][index] = id;
+    }, `${lineupHeroName(id)}${action}${destination}${note}。`);
+    return true;
+  }
+
+  function clickLineupSlot(side, index) {
+    const id = state.lineup.draft[side][index];
+    const selected = state.lineup.selected;
+    if (selected !== null && selected !== id && putLineupHero(selected, side, index)) return;
+    if (id !== null) chooseLineupHero(id);
+    else $('lineup-selection').textContent = '请先从英雄池或已选槽位点选一位英雄。';
+  }
+
+  function startLineupDrag(event, id) {
+    if (id === null || !event.dataTransfer) {
+      event.preventDefault();
+      return;
+    }
+    state.lineup.dragged = id;
+    event.dataTransfer.effectAllowed = lineupLocation(id) ? 'move' : 'copy';
+    // Set a native drag payload, but accept drops only from this page's current drag.
+    event.dataTransfer.setData('text/plain', String(id));
+  }
+
+  function finishLineupDrag() {
+    state.lineup.dragged = null;
+    for (const side of lineupSides) for (const { button } of lineupSlots[side]) button.classList.remove('is-drop-target');
+  }
+
+  function setupLineupSlots() {
+    for (const side of lineupSides) {
+      for (let index = 0; index < lineupSize; index += 1) {
+        const item = element('li', 'lineup-slot');
+        const button = element('button', 'lineup-slot-button');
+        const portrait = element('span', 'lineup-hero-image');
+        const slotName = element('span', 'lineup-hero-label');
+        const number = element('span', 'lineup-slot-number', String(index + 1).padStart(2, '0'));
+        number.setAttribute('aria-hidden', 'true');
+        const remove = element('button', 'lineup-remove', '移除');
+        button.type = remove.type = 'button';
+        button.append(number, portrait, slotName);
+        item.append(button, remove);
+        $(`lineup-${side}`).append(item);
+        lineupSlots[side].push({ button, portrait, slotName, remove, id: undefined, hero: undefined });
+        button.addEventListener('click', () => clickLineupSlot(side, index));
+        button.addEventListener('dragstart', event => startLineupDrag(event, state.lineup.draft[side][index]));
+        button.addEventListener('dragend', finishLineupDrag);
+        remove.addEventListener('click', () => {
+          const id = state.lineup.draft[side][index];
+          if (id === null) return;
+          button.focus();
+          changeLineup(draft => { draft[side][index] = null; }, `已从${lineupLabels[side]}移除${lineupHeroName(id)}。`);
+        });
+        item.addEventListener('dragover', event => {
+          const id = state.lineup.dragged;
+          if (id === null || id === state.lineup.draft[side][index]) return;
+          event.preventDefault();
+          if (event.dataTransfer) event.dataTransfer.dropEffect = lineupLocation(id) ? 'move' : 'copy';
+          button.classList.add('is-drop-target');
+        });
+        item.addEventListener('dragleave', event => {
+          if (!event.relatedTarget || !item.contains(event.relatedTarget)) button.classList.remove('is-drop-target');
+        });
+        item.addEventListener('drop', event => {
+          const id = state.lineup.dragged;
+          if (id === null) return;
+          event.preventDefault();
+          finishLineupDrag();
+          putLineupHero(id, side, index);
+        });
+      }
+    }
+  }
+
+  function renderLineupSlots() {
+    const { draft, heroes, selected } = state.lineup;
+    for (const side of lineupSides) {
+      lineupSlots[side].forEach((slot, index) => {
+        const id = draft[side][index];
+        const hero = heroes.get(id);
+        const name = id === null ? '空槽' : lineupHeroName(id);
+        if (slot.id !== id || slot.hero !== hero) {
+          lineupPortrait(slot.portrait, id);
+          slot.slotName.textContent = name;
+          slot.id = id;
+          slot.hero = hero;
+        }
+        slot.button.draggable = id !== null;
+        slot.button.classList.toggle('is-empty', id === null);
+        slot.button.setAttribute('aria-label', `${lineupLabels[side]}槽位 ${index + 1}：${name}`);
+        if (id !== null) slot.button.setAttribute('aria-pressed', String(id === selected));
+        else slot.button.removeAttribute('aria-pressed');
+        slot.remove.hidden = id === null;
+        slot.remove.setAttribute('aria-label', `移除${lineupLabels[side]}槽位 ${index + 1} 的${name}`);
+      });
+      $(`lineup-clear-${side}`).disabled = draft[side].every(id => id === null);
+    }
+    const empty = lineupSnapshot().size === 0;
+    $('lineup-swap').disabled = empty;
+    $('lineup-clear').disabled = empty;
+    $('lineup-rank').value = draft.rank === null ? '' : String(draft.rank);
+  }
+
+  function updateLineupPoolButtons() {
+    for (const { button, id, badge } of lineupPoolButtons) {
+      const side = lineupLocation(id)?.side;
+      const name = lineupHeroName(id);
+      button.setAttribute('aria-pressed', String(state.lineup.selected === id));
+      button.setAttribute('aria-label', side ? `${name}，已在${lineupLabels[side]}` : name);
+      badge.hidden = !side;
+      badge.className = `lineup-hero-side${side ? ` is-${side}` : ''}`;
+      badge.textContent = side ? lineupLabels[side] : '';
+    }
+  }
+
+  function renderLineupPool() {
+    const { lineup } = state;
+    const field = $('lineup-pool-search');
+    const list = $('lineup-pool-list');
+    const status = $('lineup-pool-status');
+    const priorFocus = lineupPoolButtons.find(({ button }) => button === document.activeElement)?.id;
+    const query = text(field.value);
+    const heroes = query ? catalogMatches(query, Infinity).map(entry => entry.hero) : state.catalog.map(entry => entry.hero);
+    const entries = heroes.filter(hero => lineup.heroes.get(Number(hero.id)) === hero);
+    lineupPoolButtons = entries.map(hero => {
+      const id = Number(hero.id);
+      const item = element('li');
+      const button = element('button', 'lineup-hero-pick');
+      const portrait = element('span', 'lineup-hero-image');
+      const badge = element('span', 'lineup-hero-side');
+      badge.setAttribute('aria-hidden', 'true');
+      button.type = 'button';
+      button.draggable = true;
+      lineupPortrait(portrait, id);
+      button.append(portrait, element('span', 'lineup-hero-label', nameOf(hero)), badge);
+      item.append(button);
+      button.addEventListener('click', () => chooseLineupHero(id));
+      button.addEventListener('focus', () => setLineupPoolFocus(id));
+      button.addEventListener('dragstart', event => startLineupDrag(event, id));
+      button.addEventListener('dragend', finishLineupDrag);
+      button.addEventListener('keydown', event => {
+        const here = lineupPoolButtons.findIndex(entry => entry.id === id);
+        const last = lineupPoolButtons.length - 1;
+        const offset = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+        const target = event.key === 'Home' ? 0 : event.key === 'End' ? last : offset ? Math.max(0, Math.min(last, here + offset)) : null;
+        if (target === null) return;
+        event.preventDefault();
+        lineupPoolButtons[target]?.button.focus();
+      });
+      return { button, id, badge, item };
+    });
+    list.replaceChildren(...lineupPoolButtons.map(entry => entry.item));
+    const activeEntry = lineupPoolButtons.find(entry => entry.id === (priorFocus ?? lineup.poolFocus)) || lineupPoolButtons[0];
+    setLineupPoolFocus(activeEntry?.id ?? null);
+    if (priorFocus != null) (activeEntry?.button || field).focus({ preventScroll: true });
+    updateLineupPoolButtons();
+    list.setAttribute('aria-busy', String(state.catalogStatus === 'loading'));
+    $('lineup-pool-count').textContent = state.catalogStatus === 'ready' ? `${countText(entries.length)} 位` : '';
+    status.hidden = entries.length > 0;
+    list.hidden = entries.length === 0;
+    if (!entries.length) {
+      status.textContent = state.catalogStatus === 'loading' ? '正在加载英雄目录…'
+        : state.catalogStatus === 'failed' ? '暂时无法加载英雄目录，可点击顶部「一键刷新」重试。'
+          : state.catalogStatus !== 'ready' ? '英雄目录暂无内容。' : '没有匹配的英雄，可尝试输入其他名称。';
+    }
+  }
+
+  function setLineupPoolFocus(id) {
+    state.lineup.poolFocus = id;
+    for (const entry of lineupPoolButtons) entry.button.tabIndex = entry.id === id ? 0 : -1;
+  }
+
+  function clearLineup(side) {
+    const focus = lineupSlots[side || 'radiant'][0]?.button;
+    focus?.focus();
+    changeLineup(draft => {
+      for (const key of side ? [side] : lineupSides) draft[key].fill(null);
+    }, side ? `已清空${lineupLabels[side]}阵容。` : '已清空双方阵容。');
+  }
+
+  function checkLineupData(data, snapshot) {
+    const count = value => Number.isSafeInteger(value) && value >= 0;
+    const rate = value => typeof value === 'number' && statistic(value, 100) !== null;
+    const includesSame = (listed, expected) => Array.isArray(listed) && listed.length === expected.length
+      && [...listed].sort((a, b) => a - b).every((id, index) => id === expected[index]);
+    if (data?.error) throw new ApiError(200, data);
+    if (!isRecord(data) || !readPatch(data.patch) || !includesSame(data.radiant, snapshot.radiant) || !includesSame(data.dire, snapshot.dire)
+        || data.rank !== snapshot.rank || !count(data.matches) || !count(data.radiantWins) || !count(data.direWins)
+        || data.radiantWins + data.direWins !== data.matches
+        || !(data.matches > 0 ? rate(data.radiantRate) && rate(data.direRate) : data.radiantRate === null && data.direRate === null)) {
+      throw new Error('接口未返回与本次查询一致的阵容数据。');
+    }
+    return data;
+  }
+
+  function renderLineupResults() {
+    const result = $('lineup-results');
+    const { phase, error, result: data, submitted } = state.lineup;
+    const submission = lineupSnapshot();
+    $('lineup-submit').disabled = submission.size === 0 || phase === 'loading';
+    result.setAttribute('aria-busy', String(phase === 'loading'));
+    if (phase === 'loading') {
+      const row = element('p', 'board-wait');
+      row.append(loader(), element('span', '', '正在查询当前阵容的匹配对局…'));
+      result.replaceChildren(row);
+      return;
+    }
+    if (phase === 'failed') {
+      const retry = element('button', 'outline-button lineup-retry', '重试阵容查询');
+      retry.type = 'button';
+      retry.addEventListener('click', () => { $('lineup-submit').focus(); void submitLineup(); });
+      result.replaceChildren(notice(error || '暂时无法读取阵容胜率，请稍后重试。', true), retry);
+      return;
+    }
+    if (!data || !submitted || phase !== 'ready') {
+      result.replaceChildren(empty(submission.size ? '尚未查询当前阵容，请点击「查询阵容胜率」。' : '至少选择一位英雄即可查询，任一阵营均可留空。'));
+      return;
+    }
+    const meta = element('p', 'lineup-result-summary');
+    const patch = readPatch(data.patch);
+    meta.append(element('strong', '', `${countText(data.matches)} 场匹配对局`), element('span', '',
+      [text(patch?.name), text(data.label) || (data.rank === null ? '全部样本' : rankNames[data.rank])].filter(Boolean).join(' · ')));
+    addSampleFlag(meta, data.matches);
+    const teams = element('div', 'lineup-result-teams');
+    for (const side of lineupSides) {
+      const row = element('div', `lineup-team-result is-${side}`);
+      const names = state.lineup.draft[side].filter(id => id !== null).map(lineupHeroName);
+      row.append(element('h3', '', lineupLabels[side]), element('p', 'lineup-result-heroes', names.join('、') || '未限制英雄'),
+        element('p', 'lineup-rate', rateText(data[`${side}Rate`])), element('p', 'lineup-wins', `胜 ${countText(data[`${side}Wins`])} 场`));
+      teams.append(row);
+    }
+    result.replaceChildren(meta, teams);
+    if (data.matches === 0) result.append(empty('当前样本中没有符合该阵容的对局。可以移除部分英雄或放宽段位。'));
+    else if (data.matches < 20) result.append(notice('样本较少，胜率容易受个别对局影响。', true));
+    if (text(data.note)) result.append(element('p', 'lineup-result-note', text(data.note)));
+  }
+
+  function applyLineupResult(data) {
+    const lineup = state.lineup;
+    lineup.phase = 'ready';
+    lineup.result = data;
+    state.routePatch = readPatch(data.patch);
+    updatePatch();
+    renderLineupResults();
+    announce(data.matches ? `阵容查询完成，匹配 ${countText(data.matches)} 场。` : '当前阵容没有匹配样本。');
+  }
+
+  async function submitLineup() {
+    if (state.route.view !== 'lineup') return;
+    const lineup = state.lineup;
+    const snapshot = lineupSnapshot();
+    if (!snapshot.size || lineup.phase === 'loading') return;
+    state.controller?.abort();
+    const controller = new AbortController();
+    state.controller = controller;
+    const { signal } = controller;
+    const route = state.route;
+    const generation = ++lineup.generation;
+    lineup.submitted = snapshot;
+    lineup.phase = 'loading';
+    lineup.error = '';
+    renderLineupResults();
+    announce('正在查询阵容胜率。');
+    const current = () => state.route === route && state.controller === controller && !signal.aborted && lineup.generation === generation;
+    try {
+      const data = await getJson(`/api/lineup?${lineupParams(snapshot)}`, signal);
+      if (current()) applyLineupResult(checkLineupData(data, snapshot));
+    } catch (error) {
+      if (!current()) return;
+      lineup.phase = 'failed';
+      lineup.error = message(error);
+      renderLineupResults();
+      announce('阵容胜率暂时无法读取。');
+    } finally {
+      if (current()) state.controller = null;
+    }
+  }
+
   function readRoute() {
     const params = new URL(window.location.href).searchParams;
+    if (params.get('view') === 'lineup') return { view: 'lineup' };
     const q = text(params.get('q'));
     const rank = asRank(params.get('rank'));
     if (q) return { view: 'hero', q, fromRank: rank };
@@ -941,11 +1337,14 @@
     const url = new URL(window.location.href);
     url.searchParams.delete('q');
     url.searchParams.delete('rank');
+    if (url.searchParams.get('view') === 'lineup') url.searchParams.delete('view');
     if (route.view === 'hero') {
       url.searchParams.set('q', route.q);
       if (route.fromRank) url.searchParams.set('rank', String(route.fromRank));
     } else if (route.view === 'board') {
       url.searchParams.set('rank', String(route.rank));
+    } else if (route.view === 'lineup') {
+      url.searchParams.set('view', 'lineup');
     }
     if (url.href === window.location.href) return;
     try {
@@ -982,7 +1381,11 @@
     const controller = new AbortController();
     state.refreshController = controller;
     const { signal } = controller;
-    const params = new URLSearchParams();
+    const lineup = state.lineup;
+    const submitted = route.view === 'lineup' && lineup.submitted?.key === lineupSnapshot().key ? lineup.submitted : null;
+    const revision = lineup.revision;
+    const generation = lineup.generation;
+    const params = submitted ? lineupParams(submitted) : new URLSearchParams();
     if (route.view === 'hero') params.set('q', route.q);
     else if (route.view === 'board') params.set('rank', String(route.rank));
     const query = params.toString();
@@ -1003,20 +1406,24 @@
       if (route.view === 'board' && (asRank(board?.rank) !== route.rank || !Array.isArray(board?.rows))) {
         throw new Error('接口未返回当前段位的榜单。');
       }
-      // Let any existing query finish if refreshing fails. Once a refresh can commit,
-      // invalidate earlier GETs so they can't replace the newer payload.
-      state.controller?.abort();
-      state.controller = null;
+      const acceptLineup = submitted && lineup.submitted === submitted && lineup.revision === revision && lineup.generation === generation;
+      const lineupData = acceptLineup ? checkLineupData(data.lineup, submitted) : null;
+      // A metadata-only lineup refresh must not cancel a newer submitted GET.
+      if (route.view !== 'lineup' || lineupData) {
+        state.controller?.abort();
+        state.controller = null;
+        state.routePatch = readPatch(route.view === 'hero' ? heroData.patch : route.view === 'board' ? board.patch : lineupData?.patch);
+      }
       state.catalogVersion += 1;
-      state.routePatch = readPatch(route.view === 'hero' ? heroData.patch : route.view === 'board' ? board.patch : null);
       applyCatalog(data.heroes, patch);
       if (route.view === 'hero') renderHero(heroData, route);
       else if (route.view === 'board') {
         renderBoard(board, route.rank);
         rankResults.removeAttribute('aria-busy');
-      }
+      } else if (lineupData) applyLineupResult(lineupData);
       const stamp = patchDate(data.refreshedAt);
-      showRefreshStatus(stamp ? `已刷新 · ${stamp}` : '已刷新当前页面数据。');
+      const summary = route.view === 'lineup' && !lineupData ? '已刷新版本和英雄目录，未更改当前阵容结果' : '已刷新当前页面数据';
+      showRefreshStatus(stamp ? `${summary} · ${stamp}` : `${summary}。`);
     } catch (error) {
       if (!current()) return;
       showRefreshStatus(`刷新失败：${message(error) || '请求未完成'}（已保留页面现有内容）`, true);
@@ -1031,10 +1438,14 @@
   function openRoute(route, { writeUrl = false, focus = false } = {}) {
     const intent = focus ? { active: document.activeElement, version: state.editVersion } : null;
     cancelRefresh();
+    finishLineupDrag();
     state.controller?.abort();
     state.controller = null;
+    if (state.route.view === 'lineup' && state.lineup.phase === 'loading') {
+      state.lineup.phase = state.lineup.result ? 'ready' : 'idle';
+    }
     state.route = route;
-    state.routePatch = null;
+    state.routePatch = route.view === 'lineup' && state.lineup.phase === 'ready' ? readPatch(state.lineup.result?.patch) : null;
     input.value = route.view === 'hero' ? route.q : '';
     closeSuggestions(true);
     validateSearch();
@@ -1043,6 +1454,15 @@
     if (route.view === 'home') {
       showScreen('home');
       announce('英雄查询首页。');
+      return;
+    }
+    if (route.view === 'lineup') {
+      showScreen('lineup');
+      renderLineupPool();
+      renderLineupSlots();
+      renderLineupResults();
+      announce('阵容胜率页面。');
+      focusResult($('lineup-title'), intent);
       return;
     }
     const controller = new AbortController();
@@ -1147,6 +1567,31 @@
     if (state.route.view !== 'board') openBoard(state.route.fromRank || state.lastRank);
     else focusResult($('board-title'), { active: document.activeElement, version: state.editVersion });
   });
+  $('nav-lineup').addEventListener('click', () => {
+    if (state.route.view !== 'lineup') openRoute({ view: 'lineup' }, { writeUrl: true, focus: true });
+    else focusResult($('lineup-title'), { active: document.activeElement, version: state.editVersion });
+  });
+  $('lineup-pool-search').addEventListener('input', event => { if (!event.isComposing) renderLineupPool(); });
+  $('lineup-pool-search').addEventListener('compositionend', renderLineupPool);
+  $('lineup-view').addEventListener('keydown', event => {
+    if (event.key === 'Escape' && state.lineup.selected !== null) {
+      event.preventDefault();
+      chooseLineupHero(state.lineup.selected);
+    }
+  });
+  $('lineup-rank').addEventListener('change', event => {
+    const rank = asRank(event.target.value);
+    const selected = rank && rank <= 7 ? rank : null;
+    changeLineup(draft => { draft.rank = selected; }, selected ? `已按${rankNames[selected]}平均勋章筛选。` : '已切换到全部样本。');
+  });
+  $('lineup-clear-radiant').addEventListener('click', () => clearLineup('radiant'));
+  $('lineup-clear-dire').addEventListener('click', () => clearLineup('dire'));
+  $('lineup-clear').addEventListener('click', () => clearLineup());
+  $('lineup-swap').addEventListener('click', () => changeLineup(draft => {
+    [draft.radiant, draft.dire] = [draft.dire, draft.radiant];
+  }, '已交换两边阵容。'));
+  $('lineup-submit').addEventListener('click', () => void submitLineup());
+  setupLineupSlots();
   window.addEventListener('popstate', () => openRoute(readRoute()));
   refreshButton.addEventListener('click', () => void refreshPage());
   $('skills-mode-simple').addEventListener('click', () => updateSkillMode('simple', true));

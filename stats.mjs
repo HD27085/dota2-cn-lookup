@@ -61,6 +61,36 @@ const fetchBoardRows = memoize(async key => {
   }
 }, 12 * MINUTE);
 
+const fetchLineupCounts = memoize(async key => {
+  const [since, rank, radiant, dire] = JSON.parse(key);
+  const teamFilters = [
+    ...radiant.map(id => `${int(id, '英雄 ID')}=ANY(radiant_team)`),
+    ...dire.map(id => `${int(id, '英雄 ID')}=ANY(dire_team)`),
+  ];
+  const rankFilter = rank === null ? '' : `AND avg_rank_tier>=${rank * 10} AND avg_rank_tier<${(rank + 1) * 10}`;
+  const [row] = await explorer(`SELECT count(*)::int AS matches, count(*) FILTER (WHERE radiant_win)::int AS radiant_wins
+    FROM public_matches WHERE ${rankedFilter(since)} AND ${teamFilters.join(' AND ')} ${rankFilter}`);
+  if (!row || !Number.isSafeInteger(row.matches) || !Number.isSafeInteger(row.radiant_wins) ||
+      row.radiant_wins < 0 || row.radiant_wins > row.matches) throw new Error('OpenDota 未返回有效的阵容汇总');
+  return row;
+}, 12 * MINUTE);
+
+export async function getLineupStats(patch, { rank, radiant, dire }) {
+  if (rank !== null && (!Number.isInteger(rank) || rank < 1 || rank > 7)) throw new Error('无效的阵容段位');
+  const sorted = ids => [...ids].sort((a, b) => a - b);
+  const { matches, radiant_wins: radiantWins } = await fetchLineupCounts(JSON.stringify([
+    patch.since, rank, sorted(radiant), sorted(dire),
+  ]));
+  const direWins = matches - radiantWins;
+  const label = rank === null ? '不限段位' : RANKS[rank - 1];
+  const note = [modeNote, '所选英雄必须同时出现在指定阵营，空槽不限；槽位顺序与一到五号位都不参与筛选。',
+    rank === null ? '包含有可见勋章记录的排位样本。' : averageNote,
+    patch.conservative ? '补丁发布时间未精确确认，仅计补丁日期一天之后的对局。' : '',
+  ].filter(Boolean).join(' ');
+  return { patch, radiant, dire, rank, label, matches, radiantWins, direWins,
+    radiantRate: rate(radiantWins, matches), direRate: rate(direWins, matches), note };
+}
+
 const matchDetail = memoize(id => openDota(`matches/${int(id, '比赛 ID')}`), 20 * MINUTE);
 
 // Limit detail requests globally even if multiple browser tabs query simultaneously.
@@ -284,7 +314,7 @@ export function itemStats(replays, officialItems = []) {
 }
 
 export function clearStatsCaches() {
-  for (const get of [fetchRankRows, fetchBoardRows, highRankSample, matchDetail, fetchLeagues]) get.clear();
+  for (const get of [fetchRankRows, fetchBoardRows, fetchLineupCounts, highRankSample, matchDetail, fetchLeagues]) get.clear();
 }
 
 export async function getBuilds(patch, hero) {

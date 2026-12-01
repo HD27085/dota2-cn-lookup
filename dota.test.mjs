@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { resolveHero, makeServer, serveLocal, localHost } from './dota.mjs';
-import { chooseCutoff, latestPatch, findHeroes, memoize } from './sources.mjs';
-import { abilityLabels, immortalPlayers, isRankedDetail, itemStats, skillStats, rate } from './stats.mjs';
+import { chooseCutoff, clearMetadataCaches, latestPatch, findHeroes, memoize } from './sources.mjs';
+import { abilityLabels, clearStatsCaches, immortalPlayers, isRankedDetail, itemStats, skillStats, rate } from './stats.mjs';
 
 const heroes = [
   { id: 2, zh: '斧王', en: 'Axe', slug: 'axe', aliases: [] },
@@ -255,4 +255,105 @@ test('本地 HTTP：浏览器首页、错误校验、真实接口形状（隔离
   assert.equal(unavailable.status, 502);
   assert.match((await unavailable.json()).error, /503/);
   assert.ok(fixture.mock.callCount() >= 6);
+});
+
+test('阵容匹配按指定阵营取交集，不受槽位顺序影响，并跟随最新补丁刷新', async t => {
+  clearMetadataCaches();
+  clearStatsCaches();
+  t.after(() => { clearMetadataCaches(); clearStatsCaches(); });
+  const actualFetch = globalThis.fetch;
+  const radiant = [61, 2, 5, 6, 7];
+  const dire = [80, 8, 9, 10, 11];
+  let newPatch = false;
+  let aggregateCalls = 0;
+  let explorerUnavailable = false;
+  const matches = [
+    [129_999, 42, radiant, dire, true],
+    [150_000, 42, radiant, dire, true],
+    [151_000, 52, [2, 6, 61, 5, 7], [10, 11, 9, 80, 8], false],
+    [152_000, 43, [61, 3, 5, 6, 7], dire, false],
+    [153_000, 42, dire, radiant, false],
+    [154_000, 42, [61, 80, 2, 5, 6], [3, 8, 9, 10, 11], true],
+  ];
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input);
+    if (url.pathname.endsWith('herolist')) {
+      const heroes = [...new Set([...radiant, ...dire, 3])].map(id => ({ id, name: `npc_dota_hero_h${id}`, name_loc: `测试英雄${id}`, name_english_loc: `Hero ${id}` }));
+      return Response.json({ result: { data: { heroes } } });
+    }
+    if (url.pathname.endsWith('patchnoteslist')) return Response.json({ patches: [{ patch_number: newPatch ? '7.41a' : '7.41', patch_timestamp: newPatch ? 200_000 : 100_000 }] });
+    if (url.hostname === 'api.steampowered.com') return Response.json({ appnews: { newsitems: [{ title: `${newPatch ? '7.41a' : '7.41'} Gameplay Patch`, date: newPatch ? 220_000 : 130_000 }] } });
+    if (url.pathname.endsWith('/explorer')) {
+      aggregateCalls++;
+      if (explorerUnavailable) return Response.json({}, { status: 503 });
+      const sql = url.searchParams.get('sql');
+      assert.match(sql, /count\(\*\) FILTER \(WHERE radiant_win\)/i);
+      assert.match(sql, /FROM public_matches WHERE/);
+      assert.match(sql, /lobby_type=7 AND game_mode=22 AND duration>=600/);
+      const since = Number(sql.match(/start_time >= (\d+)/)?.[1]);
+      assert.equal(since, newPatch ? 220_000 : 130_000);
+      const rankClauses = sql.match(/avg_rank_tier>=(\d+) AND avg_rank_tier<(\d+)/);
+      const predicates = sql.match(/\d+=ANY\((?:radiant|dire)_team\)/g);
+      assert.ok(predicates?.length && sql.includes(`AND ${predicates.join(' AND ')}`));
+      const ids = side => [...sql.matchAll(new RegExp(`(\\d+)=ANY\\(${side}_team\\)`, 'g'))].map(m => Number(m[1]));
+      const [radiantIds, direIds] = [ids('radiant'), ids('dire')];
+      const eligible = (newPatch ? [...matches, [230_000, 42, radiant, dire, false]] : matches).filter(([start, avg, r, d]) =>
+        start >= since && (!rankClauses || (avg >= Number(rankClauses[1]) && avg < Number(rankClauses[2]))) &&
+        radiantIds.every(id => r.includes(id)) && direIds.every(id => d.includes(id)));
+      return Response.json({ rows: [{ matches: eligible.length, radiant_wins: eligible.filter(m => m[4]).length }] });
+    }
+    throw new Error(`Unexpected upstream URL ${url.hostname}${url.pathname}`);
+  });
+
+  const server = makeServer({ refreshCooldownMs: 0 }).listen(0, localHost);
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const root = `http://${localHost}:${server.address().port}`;
+  const call = (path, init) => actualFetch(root + path, init);
+  const page = await call('/?view=lineup');
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  for (const id of ['nav-lineup', 'lineup-radiant', 'lineup-dire', 'lineup-results']) assert.ok(html.includes(`id="${id}"`));
+  const query = async suffix => {
+    const res = await call('/api/lineup' + suffix);
+    const body = await res.json();
+    assert.equal(res.status, 200, body.error);
+    return body;
+  };
+  for (const bad of ['', '?radiant=61,61', '?radiant=61&dire=61', '?dire=2,3,5,6,7,8', '?radiant=61+OR+1',
+    '?radiant=61&radiant=2', '?radiant=61&rank=8', '?radiant=999', '?radiant=2,']) {
+    assert.equal((await call('/api/lineup' + bad)).status, 400, bad);
+  }
+  assert.equal(aggregateCalls, 0);
+  const partial = await query('?radiant=61,2&dire=80');
+  assert.deepEqual([partial.rank, partial.matches, partial.radiantWins, partial.direWins, partial.radiantRate, partial.direRate], [null, 2, 1, 1, 50, 50]);
+  assert.equal((await query('?radiant=2,61&dire=80')).matches, 2);
+  assert.equal(aggregateCalls, 1);
+  const ranked = await query('?radiant=2,61&dire=80&rank=4');
+  assert.deepEqual([ranked.label, ranked.matches, ranked.radiantRate], ['统帅', 1, 100]);
+  const swapped = await query('?radiant=80&dire=61,2');
+  assert.deepEqual([swapped.matches, swapped.radiantRate, swapped.direRate], [1, 0, 100]);
+  const full = await query(`?radiant=${radiant.join(',')}&dire=${dire.join(',')}`);
+  assert.deepEqual([full.radiant, full.dire, full.matches], [radiant, dire, 2]);
+  assert.equal((await query('?radiant=61')).matches, 4);
+  const empty = await query('?radiant=61,2&dire=80,3');
+  assert.deepEqual([empty.matches, empty.radiantRate, empty.direRate], [0, null, null]);
+  explorerUnavailable = true;
+  const failure = await call('/api/lineup?dire=80');
+  assert.equal(failure.status, 502);
+  assert.match((await failure.json()).error, /HTTP 503/);
+  explorerUnavailable = false;
+  assert.equal((await query('?dire=80')).matches, 3);
+
+  newPatch = true;
+  assert.equal((await query('?radiant=61,2&dire=80')).patch.name, '7.41');
+  const init = { method: 'POST', headers: { Origin: root, 'Sec-Fetch-Site': 'same-origin' } };
+  assert.equal((await call('/api/refresh?q=axe&radiant=61', init)).status, 400);
+  const response = await call('/api/refresh?radiant=61,2&dire=80&rank=4', init);
+  const refreshed = await response.json();
+  assert.equal(response.status, 200, refreshed.error);
+  assert.equal(refreshed.patch.name, '7.41a');
+  assert.equal(refreshed.lineup.patch.since, 220_000);
+  assert.deepEqual([refreshed.lineup.rank, refreshed.lineup.matches, refreshed.lineup.radiantRate], [4, 1, 0]);
+  assert.equal((await query('?radiant=61,2&dire=80')).patch.name, '7.41a');
 });

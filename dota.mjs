@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { stdout } from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { CDN, D2PT, VALVE, clearMetadataCaches, findHeroes, getHeroes, getPatch } from './sources.mjs';
-import { RANKS, clearStatsCaches, getBuilds, getHeroRanks, getRankBoard } from './stats.mjs';
+import { RANKS, clearStatsCaches, getBuilds, getHeroRanks, getLineupStats, getRankBoard } from './stats.mjs';
 
 const inputLimit = 80;
 const clean = value => String(value ?? '').trim();
@@ -62,8 +62,46 @@ async function board(value) {
   return getRankBoard(patch, rank, heroes);
 }
 
-function refreshSelection(query, rank) {
-  if (query != null && rank != null) throw new LookupError('仅能同时刷新一个英雄或一个段位');
+function parseLineup(radiantValue, direValue, rankValue) {
+  function team(value, name) {
+    const text = clean(value);
+    if (!text) return [];
+    if (text.length > 80) throw new LookupError(`${name}最多可选 5 位英雄`);
+    const ids = text.split(',').map(clean);
+    if (ids.length > 5) throw new LookupError(`${name}最多可选 5 位英雄`);
+    if (ids.some(id => !/^[1-9]\d{0,5}$/.test(id))) throw new LookupError(`${name}的英雄 ID 无效`);
+    return ids.map(Number);
+  }
+  const radiant = team(radiantValue, '天辉');
+  const dire = team(direValue, '夜魇');
+  const all = [...radiant, ...dire];
+  if (!all.length) throw new LookupError('请至少选择一位英雄');
+  if (new Set(all).size !== all.length) throw new LookupError('同一个英雄只能占一个槽位');
+  const text = clean(rankValue);
+  if (text && !/^[1-7]$/.test(text)) throw new LookupError('阵容段位可留空，或选择 1–7 的对局平均勋章');
+  return { radiant, dire, rank: text ? Number(text) : null };
+}
+
+function getUnique(params, name) {
+  const values = params.getAll(name);
+  if (values.length > 1) throw new LookupError(`查询参数 ${name} 不能重复`);
+  return values[0] ?? null;
+}
+
+async function lineup(selection, data) {
+  const heroes = data?.heroes ?? await getHeroes();
+  const known = new Set(heroes.map(hero => hero.id));
+  const unknown = [...selection.radiant, ...selection.dire].find(id => !known.has(id));
+  if (unknown !== undefined) throw new LookupError(`当前英雄目录中没有 ID ${unknown}`);
+  return getLineupStats(data?.patch ?? await getPatch(), selection);
+}
+
+function refreshSelection(query, rank, radiant, dire) {
+  if (radiant != null || dire != null) {
+    if (query != null) throw new LookupError('一次只能刷新一个英雄、段位榜或阵容');
+    return { lineup: parseLineup(radiant, dire, rank) };
+  }
+  if (query != null && rank != null) throw new LookupError('一次只能刷新一个英雄、段位榜或阵容');
   if (query != null) {
     const q = clean(query);
     if (!q || q.length > inputLimit) throw new LookupError('请输入 1–80 个字符的英雄名称');
@@ -83,6 +121,8 @@ async function refreshData(selection) {
     if (result.lookup.ranks.error && result.lookup.builds.unavailable) {
       throw new LookupError('未能刷新比赛数据：OpenDota 暂不可用或请求受限，请稍后重试。', 502);
     }
+  } else if (selection.lineup) {
+    result.lineup = await lineup(selection.lineup, data);
   } else if (selection.rank) {
     result.board = await getRankBoard(data.patch, selection.rank, data.heroes);
   }
@@ -121,7 +161,8 @@ export function makeServer({ refreshCooldownMs = 6000 } = {}) {
         if ((origin !== undefined && origin !== `http://${host}`) || (fetchSite && !['same-origin', 'none'].includes(fetchSite))) {
           return json({ error: '刷新只接受本机同源请求' }, 403);
         }
-        const selection = refreshSelection(url.searchParams.get('q'), url.searchParams.get('rank'));
+        const params = url.searchParams;
+        const selection = refreshSelection(...['q', 'rank', 'radiant', 'dire'].map(name => getUnique(params, name)));
         const key = JSON.stringify(selection);
         if (runningRefresh) {
           if (runningRefresh.key !== key) return json({ error: '另一项刷新还在进行，请稍后再试' }, 409);
@@ -144,6 +185,10 @@ export function makeServer({ refreshCooldownMs = 6000 } = {}) {
       if (url.pathname === '/api/catalog') return json(await catalog());
       if (url.pathname === '/api/lookup') return json(await lookup(url.searchParams.get('q')));
       if (url.pathname === '/api/rank') return json(await board(url.searchParams.get('rank')));
+      if (url.pathname === '/api/lineup') {
+        const selection = parseLineup(...['radiant', 'dire', 'rank'].map(name => getUnique(url.searchParams, name)));
+        return json(await lineup(selection));
+      }
       if (url.pathname === '/favicon.ico') { res.writeHead(204); return res.end(); }
       const asset = files.get(url.pathname);
       if (!asset) return json({ error: '页面不存在' }, 404);

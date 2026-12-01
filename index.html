@@ -18,6 +18,7 @@
     <symbol id="icon-external" viewBox="0 0 24 24"><path d="M13 5h6v6m0-6-9 9m8-1v6H5V6h6"/></symbol>
     <symbol id="icon-enter" viewBox="0 0 24 24"><path d="M19 5v8H5m0 0 4-4m-4 4 4 4"/></symbol>
     <symbol id="icon-chart" viewBox="0 0 24 24"><path d="M4 4v16h16M8 16v-3m4 3V9m4 7V6"/></symbol>
+    <symbol id="icon-lineup" viewBox="0 0 24 24"><path d="M12 4v16M4 5h4v4H4zm0 10h4v4H4zM16 5h4v4h-4zm0 10h4v4h-4z"/></symbol>
     <symbol id="icon-skill" viewBox="0 0 24 24"><path d="m12 3 2.4 5.6L20 11l-5.6 2.4L12 19l-2.4-5.6L4 11l5.6-2.4L12 3Zm6.5 13v5m-2.5-2.5h5"/></symbol>
     <symbol id="icon-item" viewBox="0 0 24 24"><path d="M5 8h14l1 12H4L5 8Zm4 0V6a3 3 0 0 1 6 0v2m-6 5h6"/></symbol>
     <symbol id="icon-board" viewBox="0 0 24 24"><path d="M8 4h8v6a4 4 0 0 1-8 0V4Zm0 2H4v2a4 4 0 0 0 4 4m8-6h4v2a4 4 0 0 1-4 4m-4 2v5m-4 1h8"/></symbol>
@@ -35,6 +36,7 @@
       <nav class="primary-nav" aria-label="主导航">
         <button id="nav-heroes" type="button" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>英雄查询</button>
         <button id="nav-board" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-board"/></svg>段位榜单</button>
+        <button id="nav-lineup" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-lineup"/></svg>阵容胜率</button>
       </nav>
       <div class="topbar-tools">
         <div id="patch-badge" class="patch-badge">
@@ -52,7 +54,7 @@
 
   <main id="main" class="frame">
     <div class="refresh-status" id="refresh-status" role="status" aria-atomic="true" hidden></div>
-    <section class="spotlight" aria-labelledby="page-title">
+    <section class="spotlight" id="hero-spotlight" aria-labelledby="page-title">
       <svg class="spotlight-art" viewBox="0 0 560 360" fill="none" aria-hidden="true">
         <defs>
           <linearGradient id="map-light" x1="67" y1="309" x2="492" y2="64" gradientUnits="userSpaceOnUse"><stop stop-color="#e7885b" stop-opacity=".12"/><stop offset=".51" stop-color="#e7a86f" stop-opacity=".7"/><stop offset="1" stop-color="#d66555" stop-opacity=".54"/></linearGradient>
@@ -223,6 +225,54 @@
         <div id="rank-picker" class="rank-picker" role="group" aria-label="选择段位"></div>
         <div id="rank-results"></div>
       </div>
+    </section>
+
+    <section class="content-section lineup-view" id="lineup-view" aria-labelledby="lineup-title" hidden>
+      <div class="data-panel lineup-builder">
+        <header class="panel-heading">
+          <span class="panel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-lineup"/></svg></span>
+          <div><p class="section-code">MATCH LAB / LINEUP</p><h1 id="lineup-title" tabindex="-1">阵容胜率</h1><p class="panel-copy">统计当前补丁标准排位：所选英雄须在指定阵营同场出现，其余英雄任意。</p></div>
+        </header>
+        <p id="lineup-instructions" class="lineup-instructions">拖放英雄到任意槽位，或先点选英雄，再点目标槽位。已选英雄可以移动或交换。槽号仅用于摆放，不代表 1–5 号位。</p>
+        <div class="lineup-workspace">
+          <section class="lineup-pool" aria-labelledby="lineup-pool-title">
+            <div class="lineup-subheading"><h2 id="lineup-pool-title">英雄池</h2><span id="lineup-pool-count" class="sample-badge"></span></div>
+            <label class="sr-only" for="lineup-pool-search">搜索英雄池（中文、英文或别名）</label>
+            <div class="lineup-search"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><input type="search" id="lineup-pool-search" placeholder="搜索英雄名或别名" autocomplete="off" spellcheck="false" aria-controls="lineup-pool-list"></div>
+            <p class="sr-only" id="lineup-pool-keys">用方向键浏览英雄，回车或空格点选，Tab 前往槽位。</p>
+            <div id="lineup-pool-status" class="lineup-pool-status" role="status" hidden></div>
+            <ul id="lineup-pool-list" class="lineup-pool-list" aria-label="英雄头像" aria-describedby="lineup-pool-keys" aria-busy="true"></ul>
+          </section>
+          <div class="lineup-field">
+            <section class="lineup-team is-radiant" aria-labelledby="lineup-radiant-title">
+              <div class="lineup-subheading"><h2 id="lineup-radiant-title">天辉 <span>RADIANT</span></h2><button id="lineup-clear-radiant" type="button" class="outline-button lineup-compact" aria-label="清空天辉阵容">清空队伍</button></div>
+              <ol id="lineup-radiant" class="lineup-slots" aria-label="天辉的五个阵容槽位"></ol>
+            </section>
+            <section class="lineup-team is-dire" aria-labelledby="lineup-dire-title">
+              <div class="lineup-subheading"><h2 id="lineup-dire-title">夜魇 <span>DIRE</span></h2><button id="lineup-clear-dire" type="button" class="outline-button lineup-compact" aria-label="清空夜魇阵容">清空队伍</button></div>
+              <ol id="lineup-dire" class="lineup-slots" aria-label="夜魇的五个阵容槽位"></ol>
+            </section>
+            <div class="lineup-tools">
+              <div class="lineup-actions"><button id="lineup-swap" type="button" class="outline-button lineup-compact" disabled>交换天辉／夜魇</button><button id="lineup-clear" type="button" class="outline-button lineup-compact" disabled>清空全部</button></div>
+              <p id="lineup-selection" class="lineup-selection" role="status"></p>
+            </div>
+          </div>
+        </div>
+        <div class="lineup-submit-row">
+          <div class="lineup-rank-field">
+            <label for="lineup-rank">对局平均勋章</label>
+            <select id="lineup-rank" aria-describedby="lineup-rank-detail">
+              <option value="">全部样本</option><option value="1">先锋</option><option value="2">卫士</option><option value="3">中军</option><option value="4">统帅</option><option value="5">传奇</option><option value="6">万古流芳</option><option value="7">超凡入圣</option>
+            </select>
+            <span id="lineup-rank-detail">不是玩家个人勋章。</span>
+          </div>
+          <button id="lineup-submit" class="search-submit" type="button" aria-describedby="lineup-instructions" disabled>查询阵容胜率<svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></button>
+        </div>
+      </div>
+      <section id="lineup-result" class="data-panel lineup-result" aria-labelledby="lineup-result-title">
+        <header class="panel-heading"><span class="panel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-chart"/></svg></span><div><p class="section-code">MATCH REPORT</p><h2 id="lineup-result-title">匹配结果</h2></div></header>
+        <div id="lineup-results" role="status" aria-live="polite" aria-atomic="true"><p class="empty-state">至少选择一位英雄即可查询，任一阵营均可留空。</p></div>
+      </section>
     </section>
   </main>
 
