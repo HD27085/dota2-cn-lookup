@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101115">
+  <meta name="description" content="查询 Dota 2 英雄的段位胜率、逐次加点和分时装备数据。">
+  <title>刀塔战术库 · Dota 2 数据工具</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <svg class="icon-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-brand" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M3 3h18v18H3V3Zm3 2.5L5.4 8l10.9 10.6 2.8-.4L6 5.5Zm10.8.3-2.2 3.5 3.9.4.2-3.7-1.9-.2ZM9.3 14.4l-3.2 1-.2 2.9 4.4.3-1-4.2Z" clip-rule="evenodd"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.6" cy="10.6" r="6.1"/><path d="m15 15 4.4 4.4"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M4.5 12h14m-5-5 5 5-5 5"/></symbol>
+    <symbol id="icon-back" viewBox="0 0 24 24"><path d="M19.5 12h-14m5 5-5-5 5-5"/></symbol>
+    <symbol id="icon-external" viewBox="0 0 24 24"><path d="M13 5h6v6m0-6-9 9m8-1v6H5V6h6"/></symbol>
+    <symbol id="icon-enter" viewBox="0 0 24 24"><path d="M19 5v8H5m0 0 4-4m-4 4 4 4"/></symbol>
+    <symbol id="icon-chart" viewBox="0 0 24 24"><path d="M4 4v16h16M8 16v-3m4 3V9m4 7V6"/></symbol>
+    <symbol id="icon-skill" viewBox="0 0 24 24"><path d="m12 3 2.4 5.6L20 11l-5.6 2.4L12 19l-2.4-5.6L4 11l5.6-2.4L12 3Zm6.5 13v5m-2.5-2.5h5"/></symbol>
+    <symbol id="icon-item" viewBox="0 0 24 24"><path d="M5 8h14l1 12H4L5 8Zm4 0V6a3 3 0 0 1 6 0v2m-6 5h6"/></symbol>
+    <symbol id="icon-board" viewBox="0 0 24 24"><path d="M8 4h8v6a4 4 0 0 1-8 0V4Zm0 2H4v2a4 4 0 0 0 4 4m8-6h4v2a4 4 0 0 1-4 4m-4 2v5m-4 1h8"/></symbol>
+    <symbol id="icon-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v5m0 3h.01"/></symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6m2-12v6h-6"/></symbol>
+  </svg>
+
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <header class="topbar">
+    <div class="frame topbar-inner">
+      <button id="home-button" class="brand" type="button" aria-label="刀塔战术库首页">
+        <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#icon-brand"/></svg></span>
+        <span class="brand-wordmark"><strong>刀塔战术库</strong><span>DOTA 2 FIELD GUIDE</span></span>
+      </button>
+      <nav class="primary-nav" aria-label="主导航">
+        <button id="nav-heroes" type="button" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>英雄查询</button>
+        <button id="nav-board" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-board"/></svg>段位榜单</button>
+      </nav>
+      <div class="topbar-tools">
+        <div id="patch-badge" class="patch-badge">
+          <span class="patch-dot" aria-hidden="true"></span>
+          <span class="patch-label">当前版本</span>
+          <span id="patch-name" class="patch-value">待加载</span>
+          <a id="patch-link" class="patch-value" target="_blank" rel="noopener noreferrer" aria-label="在原站查看当前版本" hidden><span id="patch-link-name"></span><svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></a>
+        </div>
+        <button type="button" id="refresh-button" class="outline-button refresh-button" aria-busy="false">
+          <svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg><span id="refresh-button-label">一键刷新</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="frame">
+    <div class="refresh-status" id="refresh-status" role="status" aria-atomic="true" hidden></div>
+    <section class="spotlight" aria-labelledby="page-title">
+      <svg class="spotlight-art" viewBox="0 0 560 360" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="map-light" x1="67" y1="309" x2="492" y2="64" gradientUnits="userSpaceOnUse"><stop stop-color="#e7885b" stop-opacity=".12"/><stop offset=".51" stop-color="#e7a86f" stop-opacity=".7"/><stop offset="1" stop-color="#d66555" stop-opacity=".54"/></linearGradient>
+          <linearGradient id="map-land" x1="142" y1="15" x2="440" y2="327" gradientUnits="userSpaceOnUse"><stop stop-color="#61433f" stop-opacity=".42"/><stop offset="1" stop-color="#1b2028" stop-opacity=".2"/></linearGradient>
+          <pattern id="map-grid" width="26" height="26" patternUnits="userSpaceOnUse"><path d="M26 0H0v26" stroke="#c7aea1" stroke-opacity=".12"/></pattern>
+        </defs>
+        <path d="M18 0h542v360H18z" fill="url(#map-grid)"/>
+        <g transform="translate(15 -8)">
+          <circle cx="337" cy="190" r="153" stroke="#bb9283" stroke-opacity=".23" stroke-dasharray="2 8"/>
+          <circle cx="337" cy="190" r="124" stroke="#bb9283" stroke-opacity=".22"/>
+          <circle cx="337" cy="190" r="88" stroke="#bb9283" stroke-opacity=".15"/>
+          <path d="M337 18v344M165 190h344" stroke="#bb9283" stroke-opacity=".22" stroke-dasharray="4 7"/>
+          <path d="m337 41 156 130-8 54-146 119-155-127-3-55L337 41Z" fill="url(#map-land)" stroke="#c4896b" stroke-opacity=".39"/>
+          <path d="m337 60 139 116-5 42-132 107-141-115-1-39 140-111Z" stroke="#c4896b" stroke-opacity=".22" stroke-dasharray="4 4"/>
+          <path d="m213 207 25-29 39 1 33-37 54 4 25-28 47 12m-220 94 39 4 26 27 43-4 33 30 51-14 28-40m-194-70 31-33 47 4 28-39m-48 194 26 20m32-84 27 21 45-3 16-28" stroke="#c4896b" stroke-opacity=".32"/>
+          <path d="m196 211 71-5 71-20 73-24 68 15M196 211l3-40L336 58l143 119M196 211l143 118 135-111 5-41" stroke="url(#map-light)" stroke-width="1.6"/>
+          <path d="m258 238 74-39 45 13 32-23 32-3" stroke="#e7ae72" stroke-opacity=".43" stroke-dasharray="3 5"/>
+          <path d="m337 164 27 23-27 23-27-23 27-23Z" fill="#be7658" fill-opacity=".14" stroke="#da976c" stroke-opacity=".54"/>
+          <path d="m337 177 12 10-12 10-12-10 12-10Z" fill="#e9ad72" fill-opacity=".85"/>
+          <g fill="#15181c" stroke="#e3a372" stroke-opacity=".8">
+            <circle cx="196" cy="211" r="6"/><circle cx="267" cy="206" r="4"/><circle cx="411" cy="162" r="4"/><circle cx="479" cy="177" r="6"/><circle cx="339" cy="329" r="4"/><circle cx="336" cy="58" r="4"/>
+          </g>
+          <path d="M174 70v-13h13m297 223h13v-13M158 284v13h13m318-221h13v13" stroke="#ddb399" stroke-opacity=".38"/>
+          <text x="464" y="112" fill="#e3b293" fill-opacity=".62" font-size="10" letter-spacing="3" font-family="monospace">DIRE</text>
+          <text x="160" y="274" fill="#e3b293" fill-opacity=".55" font-size="10" letter-spacing="3" font-family="monospace">RADIANT</text>
+        </g>
+      </svg>
+      <div class="spotlight-inner">
+        <div class="eyebrow"><span class="eyebrow-mark" aria-hidden="true"></span>DOTA 2 <span class="eyebrow-divider" aria-hidden="true">/</span> 比赛情报站</div>
+        <h1 id="page-title">查英雄，<span>读懂数据。</span></h1>
+        <p class="spotlight-copy">从八段位胜率到加点顺序和装备时机，快速查看当前版本的英雄表现。</p>
+        <form id="hero-search" class="hero-search" role="search" aria-label="英雄查询" novalidate>
+          <label for="search-query" class="sr-only">输入英雄中文名、英文名或别名</label>
+          <div class="search-bar" id="search-bar">
+            <svg class="icon search-icon" aria-hidden="true"><use href="#icon-search"/></svg>
+            <input id="search-query" name="q" type="search" placeholder="输入英雄名或别名，例如：影魔、SF" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-controls="hero-suggestions" aria-expanded="false">
+            <button type="submit" class="search-submit">查询<svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></button>
+          </div>
+          <div class="suggestion-menu" id="suggestion-menu" hidden>
+            <p class="suggestion-caption">匹配的英雄</p>
+            <ul id="hero-suggestions" role="listbox" aria-label="英雄查询建议"></ul>
+            <p class="suggestion-footer"><span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span><span><kbd><svg class="icon" aria-hidden="true"><use href="#icon-enter"/></svg><span class="sr-only">回车</span></kbd> 确认</span></p>
+          </div>
+          <p id="search-validation" class="search-validation" role="status" hidden></p>
+        </form>
+        <div class="quick-search">
+          <span class="quick-label">快速查询</span>
+          <div id="quick-heroes" class="quick-heroes">
+            <button type="button" data-query="祈求者">祈求者</button>
+            <button type="button" data-query="影魔">影魔</button>
+            <button type="button" data-query="斧王">斧王</button>
+          </div>
+        </div>
+        <p id="catalog-note" class="catalog-note" hidden></p>
+      </div>
+    </section>
+
+    <noscript><p class="notice">本工具需要启用 JavaScript 才能查询数据。</p></noscript>
+    <p id="route-status" class="sr-only" role="status"></p>
+
+    <section class="content-section" id="landing" aria-labelledby="landing-title">
+      <div class="section-heading">
+        <div><p class="section-code">DATA VIEWS</p><h2 id="landing-title">英雄数据一览</h2></div>
+        <p class="section-side">选择一个英雄，查看实战样本。</p>
+      </div>
+      <div class="feature-grid">
+        <article class="feature-card">
+          <div class="feature-top"><span class="panel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-chart"/></svg></span><span class="section-code">01 / RANKS</span></div>
+          <h3>段位表现</h3>
+          <p>从先锋到冠绝一世，按段位查看胜率、胜场和对局样本。</p>
+        </article>
+        <article class="feature-card">
+          <div class="feature-top"><span class="panel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-skill"/></svg></span><span class="section-code">02 / SKILLS</span></div>
+          <h3>逐次加点</h3>
+          <p>查看每一次加点的技能选择分布，以及常见加点路线。</p>
+        </article>
+        <article class="feature-card">
+          <div class="feature-top"><span class="panel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-item"/></svg></span><span class="section-code">03 / ITEMS</span></div>
+          <h3>分时装备</h3>
+          <p>查看各时间节点的装备累计购入率和首购中位时间。</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="content-section" id="lookup-feedback" aria-labelledby="feedback-title" hidden>
+      <div class="data-panel feedback-card">
+        <span id="feedback-icon" class="panel-icon" aria-hidden="true"></span>
+        <div class="feedback-body">
+          <h2 id="feedback-title" tabindex="-1"></h2>
+          <p id="feedback-message"></p>
+          <div id="feedback-suggestions" class="feedback-suggestions" hidden></div>
+          <button id="retry-lookup" type="button" class="outline-button" hidden>重试查询</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="content-section" id="hero-view" aria-labelledby="hero-title" hidden>
+      <button id="back-to-board" type="button" class="back-button" hidden><svg class="icon" aria-hidden="true"><use href="#icon-back"/></svg><span id="back-to-board-label"></span></button>
+      <header class="hero-card">
+        <div id="hero-portrait" class="hero-portrait"></div>
+        <div class="hero-identity">
+          <p class="section-code">HERO PROFILE</p>
+          <h2 id="hero-title" tabindex="-1"></h2>
+          <p id="hero-english" class="hero-english" hidden></p>
+          <div id="hero-aliases" class="hero-aliases" hidden></div>
+        </div>
+        <div id="hero-links" class="hero-links" hidden></div>
+      </header>
+
+      <div class="data-stack">
+        <section class="data-panel" aria-labelledby="hero-rank-title">
+          <header class="panel-heading">
+            <span class="panel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-chart"/></svg></span>
+            <div><p class="section-code">01 / RANKS</p><h3 id="hero-rank-title">八段位表现</h3><p class="panel-copy">按段位查看胜率、胜场和对局样本。点段位可打开对应榜单。</p></div>
+          </header>
+          <div id="hero-ranks"></div>
+        </section>
+
+        <div id="build-notes" class="build-notes" hidden></div>
+
+        <section class="data-panel" aria-labelledby="hero-skill-title">
+          <header class="panel-heading">
+            <span class="panel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-skill"/></svg></span>
+            <div><p class="section-code">02 / SKILLS</p><h3 id="hero-skill-title">逐次加点</h3><p class="panel-copy">按加点次序查看各技能的选择次数和占比。</p></div>
+            <div class="skill-toolbar">
+              <p id="build-sample" class="sample-badge"></p>
+              <div class="skill-mode" role="group" aria-label="技能加点显示模式">
+                <button id="skills-mode-simple" type="button" aria-controls="hero-skills-simple" aria-pressed="true">简易</button>
+                <button id="skills-mode-detailed" type="button" aria-controls="hero-skills-detailed" aria-pressed="false">详细</button>
+              </div>
+            </div>
+          </header>
+          <div id="hero-skills-simple"></div>
+          <div id="hero-skills-detailed" hidden>
+            <div id="hero-skills"></div>
+            <section class="route-block" aria-labelledby="hero-route-title">
+              <h4 id="hero-route-title">常见加点路线</h4>
+              <div id="hero-routes"></div>
+            </section>
+          </div>
+        </section>
+
+        <section class="data-panel" aria-labelledby="equipment-plans-title">
+          <header class="panel-heading">
+            <span class="panel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-item"/></svg></span>
+            <div><p class="section-code">03 / ITEM PLANS</p><h3 id="equipment-plans-title">出装路线与情境装备</h3><p class="panel-copy">由 OpenDota 回放购买日志计算，不是 Dota2ProTracker 截图或站内统计。</p></div>
+            <a id="pro-builds-link" class="outline-button plan-link" target="_blank" rel="noopener noreferrer" hidden>查看 Dota2ProTracker 构筑 <svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></a>
+          </header>
+          <div id="hero-equipment-plans"></div>
+        </section>
+
+        <section class="data-panel" aria-labelledby="hero-item-title">
+          <header class="panel-heading">
+            <span class="panel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-item"/></svg></span>
+            <div><p class="section-code">04 / ITEM TIMINGS</p><h3 id="hero-item-title">分时装备</h3><p class="panel-copy">查看截至各节点的累计购入场次、累计购入率和首购中位时间。</p></div>
+          </header>
+          <div id="hero-items"></div>
+        </section>
+      </div>
+    </section>
+
+    <section class="content-section" id="rank-view" aria-labelledby="board-title" hidden>
+      <div class="data-panel board-panel">
+        <header class="panel-heading">
+          <span class="panel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-board"/></svg></span>
+          <div><p class="section-code">RANK LEADERBOARD</p><h2 id="board-title" tabindex="-1">段位榜单</h2><p class="panel-copy">选择段位查看英雄表现，点英雄可打开详情。</p></div>
+        </header>
+        <div id="rank-picker" class="rank-picker" role="group" aria-label="选择段位"></div>
+        <div id="rank-results"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer frame">
+    <p><svg class="icon" aria-hidden="true"><use href="#icon-brand"/></svg><span>刀塔战术库</span><span class="footer-divider" aria-hidden="true">·</span><span>Dota 2 独立数据工具</span></p>
+    <p id="patch-since" hidden></p>
+  </footer>
+</body>
+</html>
