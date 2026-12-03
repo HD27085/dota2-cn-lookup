@@ -13,6 +13,7 @@ credentials*.json
 
 # Dependencies, logs, local editor state and release artifacts
 node_modules/
+dist/
 *.log
 *.zip
 *.tgz

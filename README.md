@@ -2,13 +2,15 @@
 
 用中文全名、常用外号或英文名，一键查询 Dota 2 当前补丁的英雄胜率、技能加点和装备选择。也可以把英雄头像拖进天辉、夜魇的槽位，查自己关心的阵容在公开排位里的表现。
 
+[查看更新日志](./CHANGELOG.md) · [下载最新公开版](https://github.com/HD27085/dota2-cn-lookup/releases/latest)
+
 ## 下载与启动
 
-- **[下载 v1.3.0（Windows x64）](https://github.com/HD27085/dota2-cn-lookup/releases/tag/v1.3.0)：**双击 Release 的 `.exe` 即可启动，无需另装 Node.js；查询需要联网。从旧版升级时，先关闭旧版终端或按 `Ctrl+C`。
+- **[最新公开版（Windows x64）](https://github.com/HD27085/dota2-cn-lookup/releases/latest)：**双击 Release 的 `.exe` 即可启动，无需另装 Node.js；查询需要联网。从旧版升级时，先关闭旧版终端或按 `Ctrl+C`。
 - **源码启动：**Windows 双击 `start.bat`，或在项目目录运行 `npm start`。需要 Node.js 22 或更新版本，无需 `npm install`。浏览器没有自动打开时，访问 [127.0.0.1:3032](http://127.0.0.1:3032) 或终端显示的地址。
 - **停止：**关闭启动终端或按 `Ctrl+C`。服务只在本机运行；仅关闭网页标签不会停服。端口已被占用时，可在 PowerShell 设置 `$env:PORT = '3033'` 后重新启动。
 
-## v1.3.0 功能介绍
+## 功能简介
 
 | 功能 | 可以查什么 |
 | --- | --- |
@@ -19,6 +21,16 @@
 | **一键刷新** | 重新确认当前补丁和英雄目录，并重算当前查看的英雄、榜单或已提交的阵容；不是软件升级。 |
 
 想查「天辉一号位敌法师 vs 夜魇一号位美杜莎」？打开「阵容胜率」，切换「按位置 · 试用版」，把两名英雄放到各自一号位，其余留空即可。它统计的是**整场胜率，不是对线胜率**。试用功能基于抽样，也不是 Valve 的排队位置；零匹配不显示为 0% 胜率。更多操作和结果解读见 [v1.3.0 功能介绍](./docs/features-v1.3.0.md)。
+
+## 检查并更新软件（v1.4.0 起）
+
+1. 点击网页顶部的 **检查更新**。这会检查本工具的 GitHub 正式版本，与「一键刷新」比赛数据无关。
+2. 发现新版后点 **下载并更新**。Windows x64 独立版会显示下载进度，校验更新包大小和 SHA-256，然后替换当前 EXE 并在原端口重启。请保持启动窗口开启，等待工具停止旧进程并在新窗口启动；新版就绪后网页会刷新，关闭新窗口仍可停服。
+3. 下载或校验失败不会替换当前 EXE。若新版未能在原端口通过启动检查，工具会尝试恢复旧版。若服务没有自动恢复，可先手动启动工具；也可从 EXE 同目录的 `.dota2-update-*` 目录取出本次生成的 `previous.exe` 备份。
+
+自动更新只使用本项目的 GitHub Releases，不接收第三方下载链接，不安装预发布版，也不会降级。源码运行可检查版本，但需要从发布页手动下载。**v1.3.0 及更早的 EXE 没有更新入口**，首次升级需手动换到支持更新的版本。
+
+请把 EXE 放在可写文件夹并预留约 300 MB 空间。替换保留当前文件名；确认新版正常后，可手动清理 EXE 同目录中本次生成的 `.dota2-update-*` 备份目录。
 
 ## 命令行
 
@@ -32,6 +44,17 @@ node dota.mjs --refresh 斧王 --json
 node dota.mjs --refresh --rank 4
 npm test
 ```
+
+## 构建和测试 Windows 独立版
+
+从 [Node.js 官方下载](https://nodejs.org/en/download) 取得支持 SEA VFS 的 Node.js 26 Windows x64 `node.exe` 和同一发行包中的 `LICENSE`。在项目目录运行：
+
+```powershell
+node scripts/build-windows.mjs C:\path\to\node.exe C:\path\to\LICENSE
+node scripts/test-windows-update.mjs C:\path\to\node.exe C:\path\to\LICENSE
+```
+
+构建产物在 `dist/`。正式发布的标签和 EXE 名称要与软件版本一致，例如 `v1.4.0` 和 `Dota2-CN-Tool-v1.4.0-win-x64.exe`；没有 GitHub 提供的 SHA-256 摘要时不会自动安装。端到端测试仅在临时目录里替换测试 EXE，不触碰已安装工具。
 
 ## 数据口径
 

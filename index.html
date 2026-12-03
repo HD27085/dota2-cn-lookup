@@ -41,16 +41,43 @@
       <div class="topbar-tools">
         <div id="patch-badge" class="patch-badge">
           <span class="patch-dot" aria-hidden="true"></span>
-          <span class="patch-label">当前版本</span>
+          <span class="patch-label">比赛补丁</span>
           <span id="patch-name" class="patch-value">待加载</span>
-          <a id="patch-link" class="patch-value" target="_blank" rel="noopener noreferrer" aria-label="在原站查看当前版本" hidden><span id="patch-link-name"></span><svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></a>
+          <a id="patch-link" class="patch-value" target="_blank" rel="noopener noreferrer" aria-label="在原站查看当前比赛补丁" hidden><span id="patch-link-name"></span><svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></a>
         </div>
-        <button type="button" id="refresh-button" class="outline-button refresh-button" aria-busy="false">
+        <button type="button" id="refresh-button" class="outline-button refresh-button" title="刷新比赛数据" aria-busy="false">
           <svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg><span id="refresh-button-label">一键刷新</span>
+        </button>
+        <button type="button" id="update-check" class="outline-button update-check" aria-haspopup="dialog" aria-controls="update-dialog" aria-expanded="false">
+          <svg class="icon" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg><span id="update-check-label">检查更新</span>
         </button>
       </div>
     </div>
   </header>
+
+  <dialog id="update-dialog" class="update-dialog" aria-labelledby="update-title" aria-describedby="update-context">
+    <header class="update-heading">
+      <div><p class="section-code">SOFTWARE UPDATE</p><h2 id="update-title">软件更新</h2></div>
+      <button type="button" id="update-close" class="outline-button" autofocus>关闭</button>
+    </header>
+    <p id="update-context" class="update-help">这里更新工具本身；要刷新比赛数据，请使用「一键刷新」。</p>
+    <dl id="update-versions" class="update-versions" hidden>
+      <div><dt>当前软件版本</dt><dd id="update-current-version">—</dd></div>
+      <div><dt>最新软件版本</dt><dd id="update-latest-version">—</dd></div>
+      <div><dt>Windows x64 EXE 大小</dt><dd id="update-size">—</dd></div>
+    </dl>
+    <p id="update-status" class="update-status" role="status" aria-atomic="true"></p>
+    <div id="update-download" class="update-download" hidden>
+      <progress id="update-progress" aria-label="更新下载进度"></progress>
+      <p id="update-progress-text" class="update-help"></p>
+    </div>
+    <p id="update-help" class="update-help" hidden></p>
+    <div class="update-actions">
+      <a id="update-release" class="outline-button" target="_blank" rel="noopener noreferrer" hidden>GitHub 发布页<svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></a>
+      <button id="update-retry" class="outline-button" type="button" hidden>重新检查</button>
+      <button id="update-install" class="search-submit" type="button" hidden>下载并更新</button>
+    </div>
+  </dialog>
 
   <main id="main" class="frame">
     <div class="refresh-status" id="refresh-status" role="status" aria-atomic="true" hidden></div>

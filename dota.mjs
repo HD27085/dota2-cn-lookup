@@ -5,6 +5,7 @@ import { stdout } from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { CDN, D2PT, VALVE, clearMetadataCaches, findHeroes, getHeroes, getPatch } from './sources.mjs';
 import { RANKS, clearStatsCaches, getBuilds, getHeroRanks, getLineupStats, getRankBoard } from './stats.mjs';
+import { createUpdater } from './updater.mjs';
 
 const inputLimit = 80;
 const clean = value => String(value ?? '').trim();
@@ -139,7 +140,7 @@ const files = new Map([
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);
 
-export function makeServer({ refreshCooldownMs = 6000 } = {}) {
+export function makeServer({ refreshCooldownMs = 6000, updater = createUpdater() } = {}) {
   let runningRefresh;
   let nextRefreshAt = 0;
   return createServer(async (req, res) => {
@@ -154,6 +155,23 @@ export function makeServer({ refreshCooldownMs = 6000 } = {}) {
     if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(host)) return json({ error: '本工具仅接受本机请求' }, 403);
     try {
       const url = new URL(req.url, `http://${localHost}`);
+      if (url.pathname === '/api/update/status') {
+        if (req.method === 'GET') return json(updater.status());
+        res.setHeader('Allow', 'GET');
+        return json({ error: '更新状态接口仅支持 GET 请求' }, 405);
+      }
+      if (url.pathname === '/api/update/check' || url.pathname === '/api/update/install') {
+        if (req.method !== 'POST') {
+          res.setHeader('Allow', 'POST');
+          return json({ error: '此更新接口仅支持 POST 请求' }, 405);
+        }
+        const { origin, 'sec-fetch-site': site, 'x-dota2-update': marker } = req.headers;
+        if (origin !== `http://${host}` || (site && site !== 'same-origin') || marker !== '1') {
+          return json({ error: '软件更新只接受本机网页发出的同源请求' }, 403);
+        }
+        if (url.pathname.endsWith('/check')) return json(await updater.check());
+        return json(updater.begin(getUnique(url.searchParams, 'version')), 202);
+      }
       if (url.pathname === '/api/refresh') {
         if (req.method !== 'POST') {
           res.setHeader('Allow', 'POST');
@@ -253,8 +271,12 @@ function openDefaultBrowser(url) {
   child.unref();
 }
 
-export function serveLocal({ port, autoOpen = false, openPage = openDefaultBrowser, terminal = process }) {
-  const server = makeServer();
+export function serveLocal({ port, autoOpen = false, openPage = openDefaultBrowser, terminal = process, installUpdate = null, rollback = false }) {
+  const updater = createUpdater({ rollback,
+    install: installUpdate && ((release, download) => installUpdate(release, download, server.address().port)),
+    onRestart: () => { setTimeout(stop, 500); },
+  });
+  const server = makeServer({ updater });
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   if (process.platform === 'win32') signals.push('SIGBREAK');
   let stopping = false;
@@ -282,7 +304,7 @@ export function serveLocal({ port, autoOpen = false, openPage = openDefaultBrows
   });
 }
 
-export async function main(args) {
+export async function main(args, { installUpdate = null, rollback = false } = {}) {
   if (!args.length || args.includes('--help') || args.includes('-h')) {
     console.log('Dota 2 中文查询工具 | Node.js 22+\n  node dota.mjs --serve              启动本机网页（127.0.0.1:3032）\n  node dota.mjs --serve --open       服务就绪后自动打开浏览器\n  node dota.mjs 蓝猫                 查英雄\n  node dota.mjs --rank 传奇          查段位榜\n  node dota.mjs --refresh [蓝猫]     单次检查最新版本，可立即查询指定英雄\n  node dota.mjs --refresh --rank 4   单次检查版本并重新查询段位榜\n  查询与刷新可加 --json 输出结构化数据');
     return;
@@ -291,7 +313,7 @@ export async function main(args) {
     const port = Number(process.env.PORT || 3032);
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new LookupError('请用 PORT 环境变量设置 1024–65535 内的端口');
     if (args.length > 2 || (args.length === 2 && args[1] !== '--open')) throw new LookupError('启动用法：node dota.mjs --serve [--open]');
-    serveLocal({ port, autoOpen: args[1] === '--open' });
+    serveLocal({ port, autoOpen: args[1] === '--open', installUpdate, rollback });
     return;
   }
   const asJson = args.includes('--json');
