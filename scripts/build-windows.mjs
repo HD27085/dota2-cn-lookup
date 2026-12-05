@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const assets = ['dota.mjs', 'sources.mjs', 'stats.mjs', 'positions.mjs', 'updater.mjs', 'update-windows.mjs', 'index.html', 'style.css', 'app.js'];
+const assets = ['dota.mjs', 'sources.mjs', 'stats.mjs', 'updater.mjs', 'update-windows.mjs', 'index.html', 'style.css', 'app.js'];
 
 export async function buildWindows({ runtime, runtimeLicense, output, launcher = new URL('./windows-launch.mjs', import.meta.url),
   packageFile = join(root, 'package.json') }) {

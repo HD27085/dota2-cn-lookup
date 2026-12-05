@@ -1,4 +1,3 @@
-import { inferMatchPositions } from './positions.mjs';
 import { CDN, MINUTE, OD, getHeroAbilities, getItems, memoize, request } from './sources.mjs';
 
 export const RANKS = ['先锋', '卫士', '中军', '统帅', '传奇', '万古流芳', '超凡入圣', '冠绝一世'];
@@ -80,89 +79,65 @@ const fetchLineupCounts = memoize(async key => {
   return row;
 }, 12 * MINUTE);
 
-const positionSampleLimit = 24;
-// Use the documented paginated endpoint; the parsed_matches table isn't public
-// through Explorer. Seeing a match in this index is a hint, not role evidence.
-const recentParsedIds = memoize(async () => {
-  const ids = [];
-  for (let page = 0; page < 3; page++) {
-    const cursor = ids.at(-1);
-    const url = new URL(`${OD}/parsedMatches`);
-    if (cursor) url.searchParams.set('less_than_match_id', cursor);
-    if (process.env.OPENDOTA_API_KEY) url.searchParams.set('api_key', process.env.OPENDOTA_API_KEY);
-    let rows;
-    try { rows = await request(url, { timeout: 3500 }); }
-    catch (error) {
-      if (!ids.length) throw error;
-      break;
+const proMatchLimit = 10_000;
+const fetchProLineups = memoize(async asOf => {
+  const since = int(Number(asOf), '补丁时间');
+  const until = Math.floor(Date.now() / 1000);
+  const rows = await explorer(`SELECT m.match_id, m.start_time, m.radiant_win, l.leagueid, l.name AS league, l.tier,
+      array_agg(p.hero_id ORDER BY p.player_slot) FILTER (WHERE p.player_slot BETWEEN 0 AND 4) AS radiant_team,
+      array_agg(p.hero_id ORDER BY p.player_slot) FILTER (WHERE p.player_slot BETWEEN 128 AND 132) AS dire_team
+    FROM matches m JOIN leagues l ON l.leagueid=m.leagueid JOIN player_matches p ON p.match_id=m.match_id
+    WHERE m.start_time >= ${since} AND m.start_time <= ${until} AND m.duration>=600 AND m.game_mode=2
+      AND l.tier IN ('professional','premium') AND m.radiant_win IS NOT NULL
+    GROUP BY m.match_id, m.start_time, m.radiant_win, l.leagueid, l.name, l.tier
+    HAVING array_agg(p.player_slot::int ORDER BY p.player_slot) = ARRAY[0,1,2,3,4,128,129,130,131,132]
+      AND count(DISTINCT p.hero_id) FILTER (WHERE p.hero_id>0)=10
+    ORDER BY m.start_time DESC, m.match_id DESC LIMIT ${proMatchLimit + 1}`);
+  const ids = new Set();
+  const games = rows.slice(0, proMatchLimit).map(row => {
+    const { match_id: id, start_time: start, leagueid, league, tier, radiant_win: radiantWon, radiant_team, dire_team } = row ?? {};
+    const team = values => Array.isArray(values) && values.length === 5 && values.every(n => Number.isSafeInteger(n) && n > 0);
+    if (!Number.isSafeInteger(id) || id <= 0 || ids.has(id) || !Number.isSafeInteger(start) || start < since || start > until ||
+        !Number.isSafeInteger(leagueid) || leagueid <= 0 || !['professional', 'premium'].includes(tier) ||
+        typeof radiantWon !== 'boolean' || !team(radiant_team) || !team(dire_team) || new Set([...radiant_team, ...dire_team]).size !== 10) {
+      throw new Error('OpenDota 未返回有效的职业赛事阵容');
     }
-    if (!Array.isArray(rows)) break;
-    const batch = [...new Set(rows.map(row => Number(row?.match_id)).filter(id => Number.isSafeInteger(id) && id > 0 && (!cursor || id < cursor)))].sort((a, b) => b - a);
-    ids.push(...batch.slice(0, 100));
-    if (batch.length < 100) break;
-  }
-  return ids;
+    ids.add(id);
+    return { id, leagueid, league: typeof league === 'string' && league.trim() ? league.trim() : `联赛 #${leagueid}`,
+      radiantWon, radiant: radiant_team, dire: dire_team };
+  });
+  return { games, capped: rows.length > proMatchLimit };
 }, 12 * MINUTE);
 
-let positionScans = 0;
-const fetchPositionSample = memoize(async key => {
-  if (positionScans >= 2) throw Object.assign(new Error('已有位置样本正在查询，请稍后重试。'), { status: 429 });
-  positionScans++;
-  try {
-    const [since, rank, radiant, dire] = JSON.parse(key);
-    const preferred = await recentParsedIds().catch(() => []);
-    const priority = preferred.length ? `(match_id IN (${preferred.join(',')})) DESC, ` : '';
-    const candidates = await explorer(`SELECT match_id FROM public_matches WHERE ${lineupFilter(since, rank, radiant, dire)}
-      ORDER BY ${priority}match_id DESC LIMIT ${positionSampleLimit + 1}`);
-    const ids = [...new Set(candidates.map(row => Number(row?.match_id)))];
-    if (ids.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error('OpenDota 未返回有效的阵容候选');
-    const selected = ids.slice(0, positionSampleLimit);
-    const details = await Promise.allSettled(selected.map(id => limitedDetail(id)));
-    const classified = [];
-    let failed = 0;
-    details.forEach((entry, i) => {
-      const detail = entry.status === 'fulfilled' ? entry.value : null;
-      if (!detail || detail.match_id !== selected[i] || !isRankedDetail(detail, since)) { failed++; return; }
-      const roles = inferMatchPositions(detail.players);
-      if (roles) classified.push({ ...roles, radiantWin: detail.radiant_win });
-    });
-    if (failed && failed === selected.length) throw new Error('OpenDota 暂未返回可读取的候选比赛详情，请稍后重试。');
-    return { games: classified, candidates: selected.length, capped: ids.length > positionSampleLimit, failed, prioritized: Boolean(preferred.length) };
-  } finally {
-    positionScans--;
-  }
-}, 12 * MINUTE);
-
-async function getPositionLineupStats(patch, rankedKey, { rank, radiant, dire }, label) {
-  const { games, candidates, capped, failed, prioritized } = await fetchPositionSample(rankedKey);
-  let classified = 0, matches = 0, radiantWins = 0;
-  const queries = [
-    ...radiant.flatMap((id, i) => id === null ? [] : [['radiant', id, i + 1]]),
-    ...dire.flatMap((id, i) => id === null ? [] : [['dire', id, i + 1]]),
-  ];
+async function getProLineupStats(patch, { radiant, dire }) {
+  const { games, capped } = await fetchProLineups(String(patch.since));
+  const leagues = new Set(games.map(game => game.leagueid)).size;
+  const examples = [];
+  let matches = 0, radiantWins = 0;
   for (const game of games) {
-    if (!queries.every(([side, hero]) => game[side].has(hero))) continue;
-    classified++;
-    if (!queries.every(([side, hero, role]) => game[side].get(hero) === role)) continue;
+    if (!radiant.every(id => game.radiant.includes(id)) || !dire.every(id => game.dire.includes(id))) continue;
     matches++;
-    radiantWins += Number(game.radiantWin);
+    radiantWins += Number(game.radiantWon);
+    if (examples.length < 5) examples.push({ id: game.id, league: game.league, radiantWon: game.radiantWon });
   }
   const direWins = matches - radiantWins;
-  const sample = { limit: positionSampleLimit, candidates, classified, mismatched: classified - matches, unclassified: candidates - classified - failed, failed, capped };
-  const note = [modeNote, '位置统计试用版：按回放前 10 分钟的分路、补刀和经济推断，不是 Valve 排队位置。空槽不限，仅所有指定英雄的位置均可判定且匹配的场次计入胜率。',
-    `每次最多核对 ${positionSampleLimit} 场候选。${prioritized ? '优先核对近期公开解析索引中的比赛，其余按比赛 ID 取较新者。' : '解析索引暂不可用，按比赛 ID 取较近候选。'}这不是全量排位。`,
-    rank === null ? '' : averageNote, patch.conservative ? '补丁发布时间未精确确认，仅计补丁日期一天之后的对局。' : '',
+  const note = [
+    '数据来自 OpenDota：仅计标记为职业或顶级联赛的队长模式，排除不足 10 分钟或没有完整十人阵容及胜负的对局。英雄须同时出现在指定阵营，空槽不限，不按位置。',
+    `当前补丁公开入库且符合条件的样本：${leagues} 个联赛、${games.length} 场；非全量赛事。`,
+    capped ? `数据较多，只统计最近 ${proMatchLimit} 场。` : '',
+    patch.conservative ? '补丁发布时间未精确确认，仅计补丁日期一天之后的对局。' : '',
   ].filter(Boolean).join(' ');
-  return { mode: 'position', trial: true, patch, radiant, dire, rank, label, matches, radiantWins, direWins,
-    radiantRate: rate(radiantWins, matches), direRate: rate(direWins, matches), sample, note };
+  return { mode: 'pro', patch, radiant, dire, rank: null, label: '职业赛事', matches, radiantWins, direWins,
+    radiantRate: rate(radiantWins, matches), direRate: rate(direWins, matches),
+    coverage: { games: games.length, leagues, capped }, examples, note };
 }
 
-export async function getLineupStats(patch, { rank, radiant, dire, positions = false }) {
+export async function getLineupStats(patch, { rank, radiant, dire, scope }) {
+  if (scope === 'pro') return getProLineupStats(patch, { radiant, dire });
   if (rank !== null && (!Number.isInteger(rank) || rank < 1 || rank > 7)) throw new Error('无效的阵容段位');
-  const sorted = ids => ids.filter(id => id !== null).sort((a, b) => a - b);
+  const sorted = ids => ids.slice().sort((a, b) => a - b);
   const key = JSON.stringify([patch.since, rank, sorted(radiant), sorted(dire)]);
   const label = rank === null ? '不限段位' : RANKS[rank - 1];
-  if (positions) return getPositionLineupStats(patch, key, { rank, radiant, dire }, label);
   const { matches, radiant_wins: radiantWins } = await fetchLineupCounts(key);
   const direWins = matches - radiantWins;
   const note = [modeNote, '所选英雄必须同时出现在指定阵营，空槽不限；槽位顺序与一到五号位都不参与筛选。',
@@ -396,7 +371,7 @@ export function itemStats(replays, officialItems = []) {
 }
 
 export function clearStatsCaches() {
-  for (const get of [fetchRankRows, fetchBoardRows, fetchLineupCounts, recentParsedIds, fetchPositionSample, highRankSample, matchDetail, fetchLeagues]) get.clear();
+  for (const get of [fetchRankRows, fetchBoardRows, fetchLineupCounts, fetchProLineups, highRankSample, matchDetail, fetchLeagues]) get.clear();
 }
 
 export async function getBuilds(patch, hero) {

@@ -258,14 +258,14 @@
       <div class="data-panel lineup-builder">
         <header class="panel-heading">
           <span class="panel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-lineup"/></svg></span>
-          <div><p class="section-code">MATCH LAB / LINEUP</p><h1 id="lineup-title" tabindex="-1">阵容胜率</h1><p class="panel-copy">统计当前补丁标准排位：所选英雄须在指定阵营同场出现，其余英雄任意。</p></div>
+          <div><p class="section-code">MATCH LAB / LINEUP</p><h1 id="lineup-title" tabindex="-1">阵容胜率</h1><p id="lineup-scope-summary" class="panel-copy">统计当前补丁标准公开排位：所选英雄须在指定阵营同场出现，其余英雄任意。结果为整场胜率。</p></div>
         </header>
-        <div class="lineup-mode-bar" role="group" aria-label="选择阵容匹配方式" aria-describedby="lineup-mode-note">
-          <button id="lineup-mode-any" type="button" class="outline-button lineup-mode-button" aria-pressed="true">不限位置<span>默认</span></button>
-          <button id="lineup-mode-position" type="button" class="outline-button lineup-mode-button" aria-pressed="false">按位置<span class="lineup-trial-tag">试用版</span></button>
+        <div class="lineup-mode-bar" role="group" aria-label="选择阵容数据范围" aria-describedby="lineup-mode-note">
+          <button id="lineup-mode-any" type="button" class="outline-button lineup-mode-button" aria-pressed="true">公开排位<span>默认</span></button>
+          <button id="lineup-mode-pro" type="button" class="outline-button lineup-mode-button" aria-pressed="false">职业赛事</button>
         </div>
         <p id="lineup-mode-note" class="lineup-mode-note">不限位置：槽号仅用于摆放，不代表 1–5 号位。</p>
-        <p id="lineup-trial-note" class="lineup-trial-note" hidden>位置来自前期回放的保守推断，不是 Valve 排队时记录的正式位置。空槽不限；证据不足的对局不计入胜率。</p>
+        <p id="lineup-pro-source" class="lineup-pro-source" hidden><a href="https://liquipedia.net/dota2/Main_Page" target="_blank" rel="noopener noreferrer">在 Liquipedia 核查赛事<svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></a>（仅作核查参考，统计数据来自 OpenDota。）</p>
         <p id="lineup-instructions" class="lineup-instructions">拖放英雄到任意槽位，或先点选英雄，再点目标槽位。已选英雄可以移动或交换。</p>
         <div class="lineup-workspace">
           <section class="lineup-pool" aria-labelledby="lineup-pool-title">

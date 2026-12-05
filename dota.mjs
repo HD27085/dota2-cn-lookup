@@ -63,27 +63,27 @@ async function board(value) {
   return getRankBoard(patch, rank, heroes);
 }
 
-function parseLineup(radiantValue, direValue, rankValue, positionsValue) {
-  if (positionsValue != null && positionsValue !== '1') throw new LookupError('按位置模式的参数必须是 positions=1');
-  const positions = positionsValue === '1';
+function parseLineup(radiantValue, direValue, rankValue, scope, positions) {
+  if (positions != null) throw new LookupError('按位置试用版已移除，请使用公开排位或职业赛事');
+  if (scope != null && scope !== 'pro') throw new LookupError('阵容范围可留空查公开排位，或使用 scope=pro 查职业赛事');
   function team(value, name) {
     const text = clean(value);
-    if (!text && !positions) return [];
+    if (!text) return [];
     if (text.length > 80) throw new LookupError(`${name}最多可选 5 位英雄`);
     const ids = text.split(',').map(clean);
-    if (positions && ids.length !== 5) throw new LookupError(`${name}需要 5 个号码位，空位用 0 表示`);
     if (ids.length > 5) throw new LookupError(`${name}最多可选 5 位英雄`);
-    if (ids.some(id => !(positions && id === '0') && !/^[1-9]\d{0,5}$/.test(id))) throw new LookupError(`${name}的英雄 ID 无效`);
-    return ids.map(id => id === '0' ? null : Number(id));
+    if (ids.some(id => !/^[1-9]\d{0,5}$/.test(id))) throw new LookupError(`${name}的英雄 ID 无效`);
+    return ids.map(Number);
   }
   const radiant = team(radiantValue, '天辉');
   const dire = team(direValue, '夜魇');
-  const all = [...radiant, ...dire].filter(id => id !== null);
+  const all = [...radiant, ...dire];
   if (!all.length) throw new LookupError('请至少选择一位英雄');
   if (new Set(all).size !== all.length) throw new LookupError('同一个英雄只能占一个槽位');
   const text = clean(rankValue);
+  if (scope === 'pro' && text) throw new LookupError('职业赛事不按排位勋章筛选');
   if (text && !/^[1-7]$/.test(text)) throw new LookupError('阵容段位可留空，或选择 1–7 的对局平均勋章');
-  return { radiant, dire, rank: text ? Number(text) : null, positions };
+  return { radiant, dire, rank: text ? Number(text) : null, scope };
 }
 
 function getUnique(params, name) {
@@ -100,10 +100,10 @@ async function lineup(selection, data) {
   return getLineupStats(data?.patch ?? await getPatch(), selection);
 }
 
-function refreshSelection(query, rank, radiant, dire, positions) {
-  if (radiant != null || dire != null || positions != null) {
+function refreshSelection(query, rank, radiant, dire, scope, positions) {
+  if (radiant != null || dire != null || scope != null || positions != null) {
     if (query != null) throw new LookupError('一次只能刷新一个英雄、段位榜或阵容');
-    return { lineup: parseLineup(radiant, dire, rank, positions) };
+    return { lineup: parseLineup(radiant, dire, rank, scope, positions) };
   }
   if (query != null && rank != null) throw new LookupError('一次只能刷新一个英雄、段位榜或阵容');
   if (query != null) {
@@ -183,7 +183,7 @@ export function makeServer({ refreshCooldownMs = 6000, updater = createUpdater()
           return json({ error: '刷新只接受本机同源请求' }, 403);
         }
         const params = url.searchParams;
-        const selection = refreshSelection(...['q', 'rank', 'radiant', 'dire', 'positions'].map(name => getUnique(params, name)));
+        const selection = refreshSelection(...['q', 'rank', 'radiant', 'dire', 'scope', 'positions'].map(name => getUnique(params, name)));
         const key = JSON.stringify(selection);
         if (runningRefresh) {
           if (runningRefresh.key !== key) return json({ error: '另一项刷新还在进行，请稍后再试' }, 409);
@@ -207,7 +207,7 @@ export function makeServer({ refreshCooldownMs = 6000, updater = createUpdater()
       if (url.pathname === '/api/lookup') return json(await lookup(url.searchParams.get('q')));
       if (url.pathname === '/api/rank') return json(await board(url.searchParams.get('rank')));
       if (url.pathname === '/api/lineup') {
-        const selection = parseLineup(...['radiant', 'dire', 'rank', 'positions'].map(name => getUnique(url.searchParams, name)));
+        const selection = parseLineup(...['radiant', 'dire', 'rank', 'scope', 'positions'].map(name => getUnique(url.searchParams, name)));
         return json(await lineup(selection));
       }
       if (url.pathname === '/favicon.ico') { res.writeHead(204); return res.end(); }

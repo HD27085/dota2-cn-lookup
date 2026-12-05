@@ -13,7 +13,6 @@
   const lineupDraftKey = 'dota2-field-guide:lineup';
   const lineupSides = ['radiant', 'dire'];
   const lineupLabels = { radiant: '天辉', dire: '夜魇' };
-  const lineupPositions = ['一号位', '二号位', '三号位', '四号位', '五号位'];
   const lineupSize = 5;
   const lineupSlots = { radiant: [], dire: [] };
   let lineupPoolButtons = [];
@@ -952,7 +951,7 @@
     try { stored = JSON.parse(window.localStorage.getItem(lineupDraftKey)); } catch { /* Start with empty slots. */ }
     const seen = new Set();
     const draft = { rank: Number.isInteger(stored?.rank) && stored.rank >= 1 && stored.rank <= 7 ? stored.rank : null,
-      mode: stored?.mode === 'position' ? 'position' : 'any' };
+      mode: stored?.mode === 'pro' ? 'pro' : 'any' };
     for (const side of lineupSides) {
       draft[side] = Array.from({ length: lineupSize }, (_, index) => {
         const id = stored?.[side]?.[index];
@@ -961,16 +960,21 @@
         return id;
       });
     }
+    if (stored?.mode === 'position') saveLineupDraft(draft);
     return draft;
+  }
+
+  function saveLineupDraft(draft) {
+    try { window.localStorage.setItem(lineupDraftKey, JSON.stringify(draft)); } catch { /* In-page draft is still kept. */ }
   }
 
   function lineupSnapshot() {
     const { draft } = state.lineup;
-    const snapshot = { rank: draft.rank, mode: draft.mode, size: 0 };
+    const snapshot = { rank: draft.mode === 'pro' ? null : draft.rank, mode: draft.mode, size: 0 };
     for (const side of lineupSides) {
       const filled = draft[side].filter(id => id !== null);
       snapshot.size += filled.length;
-      snapshot[side] = draft.mode === 'position' ? [...draft[side]] : filled.sort((a, b) => a - b);
+      snapshot[side] = filled.sort((a, b) => a - b);
     }
     snapshot.key = JSON.stringify([snapshot.mode, snapshot.radiant, snapshot.dire, snapshot.rank]);
     return snapshot;
@@ -978,13 +982,9 @@
 
   function lineupParams(snapshot) {
     const params = new URLSearchParams();
-    if (snapshot.mode === 'position') {
-      params.set('positions', '1');
-      for (const side of lineupSides) params.set(side, snapshot[side].map(id => id ?? 0).join(','));
-    } else {
-      for (const side of lineupSides) if (snapshot[side].length) params.set(side, snapshot[side].join(','));
-    }
-    if (snapshot.rank !== null) params.set('rank', String(snapshot.rank));
+    for (const side of lineupSides) if (snapshot[side].length) params.set(side, snapshot[side].join(','));
+    if (snapshot.mode === 'pro') params.set('scope', 'pro');
+    else if (snapshot.rank !== null) params.set('rank', String(snapshot.rank));
     return params;
   }
 
@@ -1039,7 +1039,7 @@
       lineup.phase = after.size ? 'dirty' : 'idle';
     }
     lineup.selected = null;
-    try { window.localStorage.setItem(lineupDraftKey, JSON.stringify(lineup.draft)); } catch { /* In-page draft is still kept. */ }
+    saveLineupDraft(lineup.draft);
     $('lineup-selection').textContent = announcement;
     renderLineupSlots();
     updateLineupPoolButtons();
@@ -1047,8 +1047,7 @@
   }
 
   function lineupSlotLabel(side, index) {
-    const label = state.lineup.draft.mode === 'position' ? lineupPositions[index] : `槽位 ${index + 1}`;
-    return `${lineupLabels[side]}${label}`;
+    return `${lineupLabels[side]}槽位 ${index + 1}`;
   }
 
   function putLineupHero(id, side, index) {
@@ -1103,7 +1102,7 @@
         button.append(number, portrait, slotName);
         item.append(button, remove);
         $(`lineup-${side}`).append(item);
-        lineupSlots[side].push({ button, portrait, slotName, number, remove, id: undefined, hero: undefined });
+        lineupSlots[side].push({ button, portrait, slotName, remove, id: undefined, hero: undefined });
         button.addEventListener('click', () => clickLineupSlot(side, index));
         button.addEventListener('dragstart', event => startLineupDrag(event, state.lineup.draft[side][index]));
         button.addEventListener('dragend', finishLineupDrag);
@@ -1136,29 +1135,33 @@
 
   function renderLineupSlots() {
     const { draft, heroes, selected } = state.lineup;
-    const positional = draft.mode === 'position';
-    $('lineup-view').classList.toggle('is-position-mode', positional);
-    $('lineup-mode-any').setAttribute('aria-pressed', String(!positional));
-    $('lineup-mode-position').setAttribute('aria-pressed', String(positional));
-    $('lineup-mode-note').textContent = positional ? '按位置：选中的英雄须在指定阵营担任对应号位。' : '不限位置：槽号仅用于摆放，不代表 1–5 号位。';
-    $('lineup-trial-note').hidden = !positional;
+    const pro = draft.mode === 'pro';
+    $('lineup-mode-any').setAttribute('aria-pressed', String(!pro));
+    $('lineup-mode-pro').setAttribute('aria-pressed', String(pro));
+    $('lineup-scope-summary').textContent = pro
+      ? '统计当前补丁 OpenDota 公开入库的职业或顶级联赛，并非全量。匹配对局中，所选英雄须在指定阵营同场出现，空位不限。结果为整场胜率。'
+      : '统计当前补丁标准公开排位：所选英雄须在指定阵营同场出现，其余英雄任意。结果为整场胜率。';
+    $('lineup-result-title').textContent = pro ? '当前补丁职业赛事' : '匹配结果';
+    $('lineup-pro-source').hidden = !pro;
+    const rank = $('lineup-rank');
+    rank.disabled = pro;
+    rank.value = pro || draft.rank === null ? '' : String(draft.rank);
+    $('lineup-rank-detail').textContent = pro ? '职业赛事不按平均勋章筛选；切回公开排位会恢复所选勋章。' : '不是玩家个人勋章。';
     for (const side of lineupSides) {
       lineupSlots[side].forEach((slot, index) => {
         const id = draft[side][index];
         const hero = heroes.get(id);
-        const name = id === null ? (positional ? '不限' : '空槽') : lineupHeroName(id);
+        const name = id === null ? '空槽' : lineupHeroName(id);
         const label = lineupSlotLabel(side, index);
-        const number = positional ? lineupPositions[index] : String(index + 1).padStart(2, '0');
         if (slot.id !== id || slot.hero !== hero) {
           lineupPortrait(slot.portrait, id);
           slot.id = id;
           slot.hero = hero;
         }
         if (slot.slotName.textContent !== name) slot.slotName.textContent = name;
-        if (slot.number.textContent !== number) slot.number.textContent = number;
         slot.button.draggable = id !== null;
         slot.button.classList.toggle('is-empty', id === null);
-        slot.button.setAttribute('aria-label', `${label}：${id === null && positional ? '不限英雄' : name}`);
+        slot.button.setAttribute('aria-label', `${label}：${name}`);
         if (id !== null) slot.button.setAttribute('aria-pressed', String(id === selected));
         else slot.button.removeAttribute('aria-pressed');
         slot.remove.hidden = id === null;
@@ -1169,7 +1172,6 @@
     const empty = lineupSnapshot().size === 0;
     $('lineup-swap').disabled = empty;
     $('lineup-clear').disabled = empty;
-    $('lineup-rank').value = draft.rank === null ? '' : String(draft.rank);
   }
 
   function updateLineupPoolButtons() {
@@ -1252,9 +1254,8 @@
   function checkLineupData(data, snapshot) {
     const count = value => Number.isSafeInteger(value) && value >= 0;
     const rate = value => typeof value === 'number' && statistic(value, 100) !== null;
-    const positional = snapshot.mode === 'position';
     const includesSame = (listed, expected) => Array.isArray(listed) && listed.length === expected.length
-      && (positional ? listed : [...listed].sort((a, b) => a - b)).every((id, index) => id === expected[index]);
+      && [...listed].sort((a, b) => a - b).every((id, index) => id === expected[index]);
     if (data?.error) throw new ApiError(200, data);
     if (!isRecord(data) || !readPatch(data.patch) || !includesSame(data.radiant, snapshot.radiant) || !includesSame(data.dire, snapshot.dire)
         || data.rank !== snapshot.rank || !count(data.matches) || !count(data.radiantWins) || !count(data.direWins)
@@ -1262,52 +1263,45 @@
         || !(data.matches > 0 ? rate(data.radiantRate) && rate(data.direRate) : data.radiantRate === null && data.direRate === null)) {
       throw new Error('接口未返回与本次查询一致的阵容数据。');
     }
-    if (positional) {
-      const { sample } = data;
-      const measures = ['limit', 'candidates', 'classified', 'mismatched', 'unclassified', 'failed'];
-      if (data.mode !== 'position' || data.trial !== true || !isRecord(sample) || !measures.every(key => count(sample[key]))
-          || typeof sample.capped !== 'boolean' || sample.classified < data.matches || sample.classified > sample.candidates
-          || sample.mismatched !== sample.classified - data.matches) {
-        throw new Error('接口未返回完整的位置试用样本。');
-      }
-    } else if (data.mode === 'position') {
-      throw new Error('接口返回了不同统计模式的阵容数据。');
+    if (snapshot.mode === 'pro' ? data.mode !== 'pro' : data.mode != null && data.mode !== 'any') {
+      throw new Error('接口返回了不同统计范围的阵容数据。');
     }
     return data;
   }
 
-  function lineupPositionCoverage(data) {
-    const { sample } = data;
-    const coverage = element('div', 'lineup-coverage');
-    const measures = element('dl');
-    for (const [label, value] of [['候选对局', sample.candidates], ['可靠判位', sample.classified], ['位置匹配', data.matches],
-      ['位置不符', sample.mismatched], ['证据不足', sample.unclassified], ['明细读取失败', sample.failed]]) {
-      const measure = element('div');
-      measure.append(element('dt', '', label), element('dd', '', `${countText(value)} 场`));
-      measures.append(measure);
+  function lineupMatchExamples(examples) {
+    if (!Array.isArray(examples)) return null;
+    const list = element('ul');
+    const seen = new Set();
+    for (const example of examples) {
+      if (!isRecord(example) || !Number.isSafeInteger(example.id) || example.id <= 0 || seen.has(example.id)
+          || typeof example.radiantWon !== 'boolean') continue;
+      seen.add(example.id);
+      const item = element('li');
+      const link = element('a', '', `对局 ${example.id}`);
+      link.href = `https://www.opendota.com/matches/${example.id}`;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      item.append(link, element('span', '', `${text(example.league) || '联赛未标注'} · ${example.radiantWon ? '天辉胜' : '夜魇胜'}`));
+      list.append(item);
+      if (seen.size === 5) break;
     }
-    coverage.append(element('h3', '', '位置判定覆盖'), measures,
-      element('p', '', `本次最多核对 ${countText(sample.limit)} 场候选。${sample.capped ? '已达到核对上限，不能代表所有候选。' : '未触及候选核对上限。'}`),
-      element('p', '', '可靠判位表示所有所选英雄均可判定位置。只有位置完全匹配的对局计入胜率；证据不足或读取失败的对局不计。'));
-    return coverage;
-  }
-
-  function emptyPositionResult(sample) {
-    if (sample.candidates === 0) return '本次未取得符合英雄、阵营和段位条件的候选对局，无法计算指定位置的胜率。';
-    if (sample.classified === 0) return '本次没有能可靠判定所有所选英雄位置的对局，无法计算指定位置的胜率。';
-    return '本次可可靠判位的样本中没有完全匹配的位置组合，不能据此判断所有对局都没有匹配。';
+    if (!seen.size) return null;
+    const examplesSection = element('div', 'lineup-examples');
+    examplesSection.append(element('h3', '', '可核对的对局'), list);
+    return examplesSection;
   }
 
   function renderLineupResults() {
     const result = $('lineup-results');
     const { phase, error, result: data, submitted } = state.lineup;
     const submission = lineupSnapshot();
-    const positional = submission.mode === 'position';
+    const pro = submission.mode === 'pro';
     $('lineup-submit').disabled = submission.size === 0 || phase === 'loading';
     result.setAttribute('aria-busy', String(phase === 'loading'));
     if (phase === 'loading') {
       const row = element('p', 'board-wait');
-      row.append(loader(), element('span', '', positional ? '正在核对候选对局的前期回放并推断位置，可能需要较长时间…' : '正在查询当前阵容的匹配对局…'));
+      row.append(loader(), element('span', '', pro ? '正在查询职业赛事的匹配对局…' : '正在查询当前阵容的匹配对局…'));
       result.replaceChildren(row);
       return;
     }
@@ -1324,24 +1318,28 @@
     }
     const meta = element('p', 'lineup-result-summary');
     const patch = readPatch(data.patch);
-    const scope = [text(patch?.name), text(data.label) || (data.rank === null ? '全部样本' : rankNames[data.rank])].filter(Boolean).join(' · ');
+    const filter = pro ? '职业赛事' : text(data.label) || (data.rank === null ? '全部样本' : rankNames[data.rank]);
+    const scope = [text(patch?.name), filter].filter(Boolean).join(' · ');
     meta.append(element('strong', '', `${countText(data.matches)} 场匹配对局`), element('span', '', scope));
-    if (positional) meta.append(element('span', 'lineup-trial-tag', '按位置 · 试用版'));
     addSampleFlag(meta, data.matches);
     const teams = element('div', 'lineup-result-teams');
     for (const side of lineupSides) {
       const row = element('div', `lineup-team-result is-${side}`);
-      const names = state.lineup.draft[side].flatMap((id, index) => id === null ? [] :
-        [positional ? `${lineupPositions[index]}：${lineupHeroName(id)}` : lineupHeroName(id)]);
+      const names = state.lineup.draft[side].filter(id => id !== null).map(lineupHeroName);
       row.append(element('h3', '', lineupLabels[side]), element('p', 'lineup-result-heroes', names.join('、') || '未限制英雄'),
         element('p', 'lineup-rate', rateText(data[`${side}Rate`])), element('p', 'lineup-wins', `胜 ${countText(data[`${side}Wins`])} 场`));
       teams.append(row);
     }
     result.replaceChildren(meta, teams);
-    if (positional) result.append(lineupPositionCoverage(data));
-    if (data.matches === 0) result.append(empty(positional ? emptyPositionResult(data.sample) : '当前样本中没有符合该阵容的对局。可以移除部分英雄或放宽段位。'));
+    if (data.matches === 0) result.append(empty(pro
+      ? '当前收录的职业赛事中没有符合该阵容的对局，无法计算胜率。可以移除部分英雄。'
+      : '当前样本中没有符合该阵容的对局。可以移除部分英雄或放宽段位。'));
     else if (data.matches < 20) result.append(notice('样本较少，胜率容易受个别对局影响。', true));
     if (text(data.note)) result.append(element('p', 'lineup-result-note', text(data.note)));
+    if (pro && data.matches > 0) {
+      const examples = lineupMatchExamples(data.examples);
+      if (examples) result.append(examples);
+    }
   }
 
   function applyLineupResult(data) {
@@ -1834,14 +1832,18 @@
       chooseLineupHero(state.lineup.selected);
     }
   });
-  for (const mode of ['any', 'position']) {
+  for (const mode of ['any', 'pro']) {
     $(`lineup-mode-${mode}`).addEventListener('click', () => {
       if (state.lineup.draft.mode === mode) return;
       finishLineupDrag();
-      changeLineup(draft => { draft.mode = mode; }, mode === 'position' ? '已切换到按位置（试用版）。' : '已切换到不限位置。');
+      changeLineup(draft => { draft.mode = mode; }, mode === 'pro' ? '已切换到职业赛事。' : '已切换到公开排位。');
     });
   }
   $('lineup-rank').addEventListener('change', event => {
+    if (state.lineup.draft.mode === 'pro') {
+      event.target.value = '';
+      return;
+    }
     const rank = asRank(event.target.value);
     const selected = rank && rank <= 7 ? rank : null;
     changeLineup(draft => { draft.rank = selected; }, selected ? `已按${rankNames[selected]}平均勋章筛选。` : '已切换到全部样本。');

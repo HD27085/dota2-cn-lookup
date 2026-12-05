@@ -16,18 +16,22 @@ assert.ok(process.platform === 'win32' && process.arch === 'x64' && runtime && r
 const fixtureRoot = resolve('node_modules');
 await mkdir(fixtureRoot, { recursive: true });
 const temp = await mkdtemp(join(fixtureRoot, '.update-e2e-'));
-const prior = '1.4.0', newer = '1.4.1';
+const manifest = JSON.parse(await readFile('package.json','utf8'));
+const prior = manifest.version;
+assert.match(prior, /^\d+\.\d+\.\d+$/);
+const [major, minor, patch] = prior.split('.').map(Number);
+const newer = `${major}.${minor}.${patch + 1}`;
 const fixture = `import {createReadStream as fixtureRead, statSync as fixtureStat, appendFileSync as fixtureAppend} from 'node:fs';
 import {Readable as FixtureReadable} from 'node:stream';
 const normalFetch = globalThis.fetch;
 const fixtureApi = 'https://api.github.com/repos/HD27085/dota2-cn-lookup/releases/latest';
-const fixtureAsset = 'https://github.com/HD27085/dota2-cn-lookup/releases/download/v1.4.1/Dota2-CN-Tool-v1.4.1-win-x64.exe';
+const fixtureAsset = 'https://github.com/HD27085/dota2-cn-lookup/releases/download/v${newer}/Dota2-CN-Tool-v${newer}-win-x64.exe';
 const fixtureCdn = 'https://release-assets.githubusercontent.com/test-fixture';
 const {D2_FIXTURE_PAYLOAD, D2_FIXTURE_SHA256, D2_FIXTURE_PIDS} = process.env;
 fixtureAppend(D2_FIXTURE_PIDS, JSON.stringify({pid:process.pid,kind:process.argv[2]})+'\\n');
 globalThis.fetch = (input, init) => {
-  if (input === fixtureApi) return Promise.resolve(Response.json({tag_name:'v1.4.1',draft:false,prerelease:false,assets:[{
-    name:'Dota2-CN-Tool-v1.4.1-win-x64.exe',state:'uploaded',browser_download_url:fixtureAsset,
+  if (input === fixtureApi) return Promise.resolve(Response.json({tag_name:'v${newer}',draft:false,prerelease:false,assets:[{
+    name:'Dota2-CN-Tool-v${newer}-win-x64.exe',state:'uploaded',browser_download_url:fixtureAsset,
     size:fixtureStat(D2_FIXTURE_PAYLOAD).size,digest:'sha256:'+D2_FIXTURE_SHA256,
   }]}));
   if (input === fixtureAsset) return Promise.resolve(new Response(null,{status:302,headers:{Location:fixtureCdn}}));
@@ -82,7 +86,7 @@ async function scenario(previous, payload, resultVersion, resultPhase, tamper = 
     const checked = await (await post('check')).json();
     assert.equal(checked.phase, 'available'); assert.equal(checked.latest.version, newer);
     assert.equal(checked.latest.size,(await stat(payload)).size);
-    const response = await post('install?version=1.4.1');
+    const response = await post(`install?version=${newer}`);
     assert.equal(response.status,202,await response.clone().text());
     const result = await assertUntil(get, s => s.currentVersion===resultVersion && s.phase===resultPhase, 'software did not reach expected installed version/state');
     assert.equal(await checksum(exe),resultVersion===newer?payloadSum:previousSum);
@@ -123,7 +127,6 @@ async function scenario(previous, payload, resultVersion, resultPhase, tamper = 
 try {
   const launcher = join(temp,'fixture-launch.mjs');
   await writeFile(launcher,fixture + await readFile(new URL('./windows-launch.mjs',import.meta.url),'utf8'));
-  const manifest = JSON.parse(await readFile('package.json','utf8')); assert.equal(manifest.version,prior);
   const nextManifest = join(temp,'next-package.json');
   await writeFile(nextManifest,JSON.stringify({...manifest,version:newer}));
   const previous = await buildWindows({runtime,runtimeLicense,launcher,output:join(temp,'old.exe')});
