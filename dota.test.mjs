@@ -20,6 +20,30 @@ test('匹配中文、别名、宽字符、空格、内部代号及唯一候选�
   assert.throws(() => resolveHero(heroes, ''), e => e.status === 400);
 });
 
+test('英雄别称覆盖当前名册，支持旧名、缩写、英文标点和常见繁体', async t => {
+  const { aliasesByHeroId } = await import('./hero-aliases.mjs');
+  const { getHeroes } = await import('./sources.mjs');
+  const hero = (id, zh, en, slug) => ({ id, name_loc: zh, name_english_loc: en, name: `npc_dota_hero_${slug}` });
+  assert.ok(Object.keys(aliasesByHeroId).length >= 127);
+  assert.ok(Object.values(aliasesByHeroId).every(names => names.length > 0 && names.every(name => typeof name === 'string' && name.trim())));
+  const samples = [hero(7,'撼地者','Earthshaker','earthshaker'),hero(16,'沙王','Sand King','sand_king'),hero(17,'风暴之灵','Storm Spirit','storm_spirit'),
+    hero(18,'斯温','Sven','sven'),hero(42,'冥魂大帝','Wraith King','skeleton_king'),hero(50,'戴泽','Dazzle','dazzle'),hero(54,'噬魂鬼','Lifestealer','life_stealer'),
+    hero(76,'殁境神蚀者','Outworld Destroyer','obsidian_destroyer'),hero(106,'灰烬之灵','Ember Spirit','ember_spirit'),hero(107,'大地之灵','Earth Spirit','earth_spirit'),
+    hero(120,'石鳞剑士','Pangolier','pangolier'),hero(145,'凯','Kez','kez'),hero(155,'朗戈','Largo','largo')];
+  clearMetadataCaches(); t.after(() => clearMetadataCaches());
+  t.mock.method(globalThis,'fetch',async () => Response.json({ result: { data: { heroes: samples } } }));
+  const catalog=await getHeroes();
+  for (const [q,id] of [['流浪劍客',18],['暗牧',50],['Ｎ’ａｉｘ',54],['藍貓',17],['npc_dota_hero_ember_spirit',106],['Outworld Devourer',76],
+    ['Skeleton King',42],['滾滾',120],['凯兹',145],['吉他蛙',155],['１５５',155]]) assert.equal(resolveHero(catalog,q).id,id,q);
+  for (const [q,ids] of [[' Ｅ－Ｓ ',[7,106,107]],['SK',[16,42]]]) {
+    assert.throws(() => resolveHero(catalog,q),e => e.status===409 && JSON.stringify(e.suggestions.map(h=>h.id))===JSON.stringify(ids));
+  }
+  assert.throws(() => resolveHero(catalog,'5'),e => e.status===404); // ID never matches a substring of another ID.
+  assert.deepEqual(findHeroes([...catalog,{id:6,zh:'卓尔游侠',slug:'drow_ranger',aliases:['沙王']}],'沙王').exact.map(h=>h.id),[16]);
+  assert.ok(catalog.every(h=>h.aliases.length>0));
+  assert.ok(!catalog.find(h=>h.id===16).aliases.includes('沙王'));
+});
+
 test('补丁按已发布时间识别；公告不能匹配旧补丁或前缀相同的版本', () => {
   const patch = latestPatch({ patches: [
     { patch_number: '7.42a', patch_timestamp: 1795507200 },

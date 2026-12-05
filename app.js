@@ -230,6 +230,8 @@
     $('patch-since').hidden = !dateText;
   }
 
+  const heroNameKey = value => fold(value).replace(/[\s\p{P}\p{S}]/gu, '').replace(/^npcdotahero/, '');
+
   function searchIndex(heroes) {
     return heroes.map(hero => ({
       hero,
@@ -237,30 +239,26 @@
         ...[hero.zh, hero.en, hero.slug].map(value => ({ value, alias: false })),
         ...array(hero.aliases).map(value => ({ value, alias: true })),
       ].flatMap(({ value, alias }) => {
-        const normalized = fold(value);
-        return normalized ? [{ value: text(value), alias, normalized, joined: compact(normalized) }] : [];
+        const key = heroNameKey(value);
+        return key ? [{ value: text(value), alias, key }] : [];
       }),
     }));
   }
 
   function catalogMatches(query, limit = 7) {
-    const term = fold(query);
+    const term = heroNameKey(query);
     if (!term) return [];
-    const joined = compact(term);
+    if (/^\d+$/.test(term)) return state.catalog.filter(({ hero }) => identifier(hero.id) === term)
+      .map(({ hero }) => ({ hero, score: 0, alias: '' })).slice(0, limit);
+    // Keep these ranks in step with the server's findHeroes.
     return state.catalog.flatMap(({ hero, keys }) => {
       let best;
-      for (const key of keys) {
-        let score;
-        if (key.normalized === term) score = 0;
-        else if (joined && key.joined === joined) score = 3;
-        else if (key.normalized.startsWith(term) || (joined && key.joined.startsWith(joined))) score = 7;
-        else if (key.normalized.includes(term) || (joined && key.joined.includes(joined))) score = 12;
-        else continue;
-        score += key.alias ? 1 : 0;
-        if (!best || score < best.score) best = { hero, score, alias: key.alias ? key.value : '' };
+      for (const { key, alias, value } of keys) {
+        const score = (key === term ? 0 : key.startsWith(term) ? 2 : key.includes(term) ? 4 : Infinity) + Number(alias);
+        if (Number.isFinite(score) && (!best || score < best.score)) best = { hero, score, alias: alias ? value : '' };
       }
       return best ? [best] : [];
-    }).sort((a, b) => a.score - b.score).slice(0, limit);
+    }).sort((a, b) => a.score - b.score || Number(a.hero.id) - Number(b.hero.id)).slice(0, limit);
   }
 
   function queryButton(hero, className) {
