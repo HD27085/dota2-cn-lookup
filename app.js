@@ -42,6 +42,7 @@
     $('skills-mode-detailed').setAttribute('aria-pressed', String(!simple));
     $('hero-skills-simple').hidden = !simple;
     $('hero-skills-detailed').hidden = simple;
+    if (remember && state.route.view === 'hero') renderSkillPanels();
     if (remember) {
       try { window.localStorage.setItem(skillPreferenceKey, mode); } catch { /* Keep the session preference. */ }
     }
@@ -109,6 +110,7 @@
   function addSampleFlag(node, value) {
     const sample = statistic(value);
     if (sample === null || sample === 0 || sample >= 20) return;
+    if (node.querySelector?.('.sample-flag')) return;
     const flag = element('span', 'sample-flag', '小样本');
     flag.title = '样本少于 20 场，比例可能受个别对局影响';
     node.append(' ', flag);
@@ -125,15 +127,35 @@
     }
   }
 
+  const pictureObserver = typeof window.IntersectionObserver === 'function' ? new window.IntersectionObserver(entries => {
+    for (const entry of entries) if (entry.isIntersecting) {
+      const image = entry.target;
+      pictureObserver.unobserve(image);
+      if (image.dataset.src) image.src = image.dataset.src;
+    }
+  }, { rootMargin: '96px' }) : null;
+
   function picture(container, fallback, src, lazy = false) {
+    if (pictureObserver) for (const node of Array.from(container.children || [])) {
+      if (node.tagName === 'IMG' || node.tag === 'img') pictureObserver.unobserve(node);
+    }
     container.replaceChildren(icon(fallback));
     const url = webUrl(src, true);
     if (!url) return;
     const image = element('img');
     image.alt = '';
     image.decoding = 'async';
-    if (lazy) image.loading = 'lazy';
     image.addEventListener('error', () => image.remove(), { once: true });
+    if (lazy) {
+      image.loading = 'lazy';
+      image.fetchPriority = 'low';
+      if (pictureObserver) {
+        image.dataset.src = url;
+        container.append(image);
+        pictureObserver.observe(image);
+        return;
+      }
+    }
     image.src = url;
     container.append(image);
   }
@@ -824,7 +846,6 @@
 
   function renderHero(data, route) {
     const builds = data.builds;
-    renderModule('hero-ranks', () => renderRankStats(data.ranks), '暂时无法显示段位数据。');
     renderProfile(data.hero, route.fromRank);
     const sample = $('build-sample');
     sample.textContent = '加点与出装样本 ';
@@ -837,13 +858,52 @@
     if (error) notes.append(notice(`加点与装备数据提示：${error}`, true));
     if (note) notes.append(notice(note));
     notes.hidden = !notes.children.length;
-    renderModule('hero-skills-simple', () => renderSimpleSkills(builds), '暂时无法显示简易加点。');
-    renderModule('hero-skills', () => renderSkills(builds), '暂时无法显示逐次加点数据。');
-    renderModule('hero-routes', () => renderRoutes(builds), '暂时无法显示常见加点路线。');
-    renderModule('hero-equipment-plans', () => renderEquipmentPlans(builds?.equipmentPlans, data.hero), '暂时无法显示核心路线与情境装备。');
-    renderModule('hero-items', () => renderItems(builds), '暂时无法显示分时装备数据。');
     $('lookup-feedback').setAttribute('aria-busy', 'false');
     showScreen('hero');
+    renderDeferredHero(data);
+  }
+
+  let heroPaint = 0;
+  let heroData = null;
+  const paintedHeroModules = new Set();
+  function renderHeroModule(id, data, lazyRender, fallback) {
+    if (paintedHeroModules.has(id)) return;
+    paintedHeroModules.add(id);
+    renderModule(id, () => lazyRender(), fallback);
+  }
+  function renderDeferredHero(data) {
+    paintedHeroModules.clear();
+    heroData = data;
+    for (const id of ['hero-ranks', 'hero-skills-simple', 'hero-skills', 'hero-routes', 'hero-equipment-plans', 'hero-items']) $(id).replaceChildren();
+    const ticket = ++heroPaint;
+    const schedule = window.requestAnimationFrame || (callback => setTimeout(callback, 0));
+    const current = () => ticket === heroPaint && heroData === data && state.route.view === 'hero';
+    schedule(() => {
+      if (!current()) return;
+      // Let the hero header and search result paint before building the data panels.
+      schedule(() => {
+        if (!current()) return;
+        renderHeroModule('hero-ranks', data, () => renderRankStats(data.ranks), '暂时无法显示段位数据。');
+        if (state.skillMode === 'simple') renderHeroModule('hero-skills-simple', data, () => renderSimpleSkills(data.builds), '暂时无法显示简易加点。');
+        else {
+          renderHeroModule('hero-skills', data, () => renderSkills(data.builds), '暂时无法显示逐次加点数据。');
+          renderHeroModule('hero-routes', data, () => renderRoutes(data.builds), '暂时无法显示常见加点路线。');
+        }
+        renderHeroModule('hero-equipment-plans', data, () => renderEquipmentPlans(data.builds?.equipmentPlans, data.hero), '暂时无法显示核心路线与情境装备。');
+        renderHeroModule('hero-items', data, () => renderItems(data.builds), '暂时无法显示分时装备数据。');
+      });
+    });
+  }
+
+  function renderSkillPanels() {
+    if (!heroData || state.route.view !== 'hero') return;
+    const builds = heroData.builds;
+    if (state.skillMode === 'simple') {
+      renderHeroModule('hero-skills-simple', heroData, () => renderSimpleSkills(builds), '暂时无法显示简易加点。');
+    } else {
+      renderHeroModule('hero-skills', heroData, () => renderSkills(builds), '暂时无法显示逐次加点数据。');
+      renderHeroModule('hero-routes', heroData, () => renderRoutes(builds), '暂时无法显示常见加点路线。');
+    }
   }
 
   async function fetchHero(route, signal, intent) {
@@ -1191,6 +1251,10 @@
     const status = $('lineup-pool-status');
     const priorFocus = lineupPoolButtons.find(({ button }) => button === document.activeElement)?.id;
     const query = text(field.value);
+    if (pictureObserver) for (const { button } of lineupPoolButtons) {
+      const image = button.querySelector?.('img');
+      if (image) pictureObserver.unobserve(image);
+    }
     const heroes = query ? catalogMatches(query, Infinity).map(entry => entry.hero) : state.catalog.map(entry => entry.hero);
     const entries = heroes.filter(hero => lineup.heroes.get(Number(hero.id)) === hero);
     lineupPoolButtons = entries.map(hero => {
@@ -1687,6 +1751,9 @@
   }
 
   function openRoute(route, { writeUrl = false, focus = false } = {}) {
+    heroPaint += 1;
+    heroData = null;
+    paintedHeroModules.clear();
     const intent = focus ? { active: document.activeElement, version: state.editVersion } : null;
     cancelRefresh();
     finishLineupDrag();

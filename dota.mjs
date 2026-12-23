@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
 import { stdout } from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { CDN, D2PT, VALVE, clearMetadataCaches, findHeroes, getHeroes, getPatch } from './sources.mjs';
@@ -133,20 +135,42 @@ async function refreshData(selection) {
   return { ...result, refreshedAt: new Date().toISOString() };
 }
 
-const files = new Map([
+const assetEntries = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
+  ['/theme.js', ['theme.js', 'text/javascript; charset=utf-8']],
 ]);
+let assetsPromise;
+const assetTag = bytes => `"${createHash('sha256').update(bytes).digest('base64url').slice(0, 22)}"`;
+function getAssets() {
+  assetsPromise ??= Promise.all([...new Set([...assetEntries.values()].map(([name]) => name))].map(async name => {
+    const raw = await readFile(new URL(name, import.meta.url));
+    const gzip = gzipSync(raw);
+    return [name, { raw, gzip, rawEtag: assetTag(raw), gzipEtag: assetTag(gzip) }];
+  })).then(entries => new Map(entries)).catch(error => { assetsPromise = undefined; throw error; });
+  return assetsPromise;
+}
+export const acceptAssetEncoding = (header = '') => String(header).split(',').some(part => {
+  const [name, ...params] = part.trim().split(';').map(value => value.trim());
+  return name.toLowerCase() === 'gzip' && !params.some(value => /^q=0(?:\.0*)?$/i.test(value));
+});
+const etagMatches = (header = '', tag) => header.split(',').some(value => { const trimmed = value.trim(); return trimmed === '*' || trimmed.replace(/^W\//, '') === tag; });
 
 export function makeServer({ refreshCooldownMs = 6000, updater = createUpdater() } = {}) {
   let runningRefresh;
   let nextRefreshAt = 0;
   return createServer(async (req, res) => {
     const json = (value, status = 200) => {
-      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify(value));
+      const raw = Buffer.from(JSON.stringify(value));
+      const compress = raw.length >= 1024 && acceptAssetEncoding(req.headers['accept-encoding']);
+      const body = compress ? gzipSync(raw) : raw;
+      const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
+        'Content-Length': String(body.length), ...(compress ? { 'Content-Encoding': 'gzip' } : {}),
+        ...(raw.length >= 1024 ? { Vary: 'Accept-Encoding' } : {}) };
+      res.writeHead(status, headers);
+      res.end(req.method === 'HEAD' ? undefined : body);
     };
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -199,7 +223,7 @@ export function makeServer({ refreshCooldownMs = 6000, updater = createUpdater()
         runningRefresh = { key, promise };
         return json(await promise);
       }
-      if (req.method !== 'GET') {
+      if (req.method !== 'GET' && !(req.method === 'HEAD' && assetEntries.has(url.pathname))) {
         res.setHeader('Allow', 'GET');
         return json({ error: '此接口仅支持 GET 请求' }, 405);
       }
@@ -211,12 +235,23 @@ export function makeServer({ refreshCooldownMs = 6000, updater = createUpdater()
         return json(await lineup(selection));
       }
       if (url.pathname === '/favicon.ico') { res.writeHead(204); return res.end(); }
-      const asset = files.get(url.pathname);
+      const asset = assetEntries.get(url.pathname);
       if (!asset) return json({ error: '页面不存在' }, 404);
       const [name, mime] = asset;
-      const content = await readFile(new URL(name, import.meta.url));
-      res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-cache' });
-      return res.end(content);
+      if (!['GET', 'HEAD'].includes(req.method)) { res.setHeader('Allow', 'GET, HEAD'); return json({ error: '此资源仅支持 GET 或 HEAD 请求' }, 405); }
+      const { raw, gzip, rawEtag, gzipEtag } = (await getAssets()).get(name);
+      const gzipped = acceptAssetEncoding(req.headers['accept-encoding']) && raw.length >= 1024;
+      const etag = gzipped ? gzipEtag : rawEtag;
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('ETag', etag);
+      res.setHeader('Vary', 'Accept-Encoding');
+      if (etagMatches(req.headers['if-none-match'], etag)) { res.writeHead(304); return res.end(); }
+      let body = raw;
+      if (gzipped) { body = gzip; res.setHeader('Content-Encoding', 'gzip'); }
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Content-Length', String(body.length));
+      res.writeHead(200);
+      return res.end(req.method === 'HEAD' ? undefined : body);
     } catch (error) {
       return json({ error: error.message, suggestions: error.suggestions || [] }, error.status || 502);
     }
@@ -259,13 +294,21 @@ function printBoard(data) {
   printTable(data.rows.map(r => ({ 英雄: r.hero.zh, 胜率: percent(r.rate), 胜场: number(r.wins), 样本: number(r.picks) })));
 }
 
+export function browserCommand(url, platform = process.platform, env = process.env) {
+  if (platform === 'win32') return {
+    program: env.SystemRoot ? `${env.SystemRoot}\\System32\\rundll32.exe` : 'rundll32.exe',
+    args: ['url.dll,FileProtocolHandler', url],
+  };
+  return platform === 'darwin' ? { program: 'open', args: [url] } : { program: 'xdg-open', args: [url] };
+}
+
 function openDefaultBrowser(url) {
   // `url` is built from the loopback address and the port actually bound by the server.
-  const windows = process.platform === 'win32';
-  const [program, args] = windows ? [process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'start', '""', url]]
-    : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  // Do not pass it through a `cmd start` command line: Windows may parse the
+  // first quoted argument as a window title and print an "Access is denied" error.
+  const { program, args } = browserCommand(url);
   const warning = () => console.warn(`无法自动打开浏览器，请手动访问 ${url}`);
-  const child = spawn(program, args, { stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: windows });
+  const child = spawn(program, args, { stdio: 'ignore', windowsHide: true });
   child.once('error', warning);
   child.once('exit', code => { if (code !== 0) warning(); });
   child.unref();

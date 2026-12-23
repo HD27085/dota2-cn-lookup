@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
 import { EventEmitter, once } from 'node:events';
-import { resolveHero, makeServer, serveLocal, localHost } from './dota.mjs';
+import { resolveHero, makeServer, serveLocal, localHost, browserCommand } from './dota.mjs';
 import { chooseCutoff, clearMetadataCaches, latestPatch, findHeroes, memoize } from './sources.mjs';
 import { abilityLabels, clearStatsCaches, immortalPlayers, isRankedDetail, itemStats, skillStats, rate } from './stats.mjs';
 
@@ -149,6 +151,16 @@ function mockTerminal() {
   return terminal;
 }
 
+test('打开浏览器直接调用系统 URL 处理器，不把地址交给 cmd start 解析', () => {
+  const url='http://127.0.0.1:3032/?q=a%26b%3Cx';
+  assert.deepEqual(browserCommand(url,'win32',{SystemRoot:'C:\\Windows'}),{program:'C:\\Windows\\System32\\rundll32.exe',args:['url.dll,FileProtocolHandler',url]});
+  assert.deepEqual(browserCommand(url,'win32',{}),{program:'rundll32.exe',args:['url.dll,FileProtocolHandler',url]});
+  assert.deepEqual(browserCommand(url,'darwin',{}),{program:'open',args:[url]});
+  assert.deepEqual(browserCommand(url,'linux',{}),{program:'xdg-open',args:[url]});
+  const windows=browserCommand(url,'win32',{SystemRoot:'C:\\Windows'});
+  assert.ok(windows.args.every(value=>!value.includes('""')&&!/\bcmd(?:\.exe)?\b|\bstart\b/i.test(value)));
+});
+
 test('一键启动只在地址可用后打开网页；终端关闭或 Ctrl+C 后释放端口', async t => {
   for (const signal of ['SIGHUP', 'SIGINT']) {
     const terminal = mockTerminal();
@@ -191,6 +203,43 @@ test('不开浏览器模式保留；如果端口被占用，不打开网页也�
   assert.equal(owner.listening, true);
 });
 
+test('静态资源支持 gzip、ETag 重验证与 HEAD；动态数据仍不缓存', async t => {
+  const { gunzipSync } = await import('node:zlib');
+  const server = makeServer({ refreshCooldownMs: 0 }).listen(0, localHost);
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const { port } = server.address();
+  const rawRequest = (path, { method = 'GET', headers = {} } = {}) => new Promise((resolve, reject) => {
+    const request = httpRequest({ host: localHost, port, path, method, headers }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
+    });
+    request.on('error', reject);
+    request.end();
+  });
+  for(const path of ['/','/style.css','/app.js','/theme.js']){
+    const raw=await readFile(new URL(`.${path==='/'?'/index.html':path}`,import.meta.url));
+    const response=await rawRequest(path,{headers:{'Accept-Encoding':'gzip'}});
+    assert.equal(response.status,200);assert.equal(response.headers['content-encoding'],'gzip');
+    assert.equal(response.headers.vary,'Accept-Encoding');assert.equal(response.headers['cache-control'],'no-cache');
+    assert.equal(response.headers['content-length'],String(response.body.byteLength));assert.deepEqual(gunzipSync(response.body),raw);
+    const etag=response.headers.etag;assert.match(etag,/^"[\w-]+"$/);assert.equal(response.headers['x-content-type-options'],'nosniff');
+    const notModified=await rawRequest(path,{headers:{'Accept-Encoding':'gzip','If-None-Match':etag}});assert.equal(notModified.status,304);assert.equal(notModified.body.byteLength,0);
+    const head=await rawRequest(path,{method:'HEAD',headers:{'Accept-Encoding':'gzip'}});assert.equal(head.status,200);assert.equal(head.body.byteLength,0);assert.equal(head.headers['content-length'],response.headers['content-length']);
+    const plain=await rawRequest(path);assert.equal(plain.status,200);assert.equal(plain.headers['content-encoding'],undefined);assert.deepEqual(plain.body,raw);
+    assert.equal(plain.headers['content-length'],String(raw.byteLength));assert.notEqual(etag,plain.headers.etag);
+    const byEncoding=await rawRequest(path,{headers:{'Accept-Encoding':'gzip','If-None-Match':plain.headers.etag}});assert.equal(byEncoding.status,200);assert.equal(byEncoding.headers['content-encoding'],'gzip');
+    const weak=await rawRequest(path,{headers:{'Accept-Encoding':'gzip','If-None-Match':`W/${etag}`}});assert.equal(weak.status,304);assert.equal(weak.headers.vary,'Accept-Encoding');
+  }
+  assert.equal((await rawRequest('/app.js',{headers:{'If-None-Match':'*'}})).status,304);
+  const animated=await rawRequest('/theme.js');const replay=await rawRequest('/theme.js');assert.equal(animated.headers.etag,replay.headers.etag);
+  assert.equal((await rawRequest('/',{headers:{'Accept-Encoding':'br'}})).headers['content-encoding'],undefined);
+  assert.equal((await rawRequest('/',{headers:{'Accept-Encoding':'gzip;q=0'}})).headers['content-encoding'],undefined);
+  assert.equal((await rawRequest('/',{method:'POST'})).status,405);
+  const status=await rawRequest('/api/update/status');assert.equal(status.status,200);assert.equal(status.headers['cache-control'],'no-store');assert.equal(status.headers.etag,undefined);
+});
+
 test('本地 HTTP：浏览器首页、错误校验、真实接口形状（隔离网络）', async t => {
   const actualFetch = globalThis.fetch;
   let newPatch = false;
@@ -199,7 +248,10 @@ test('本地 HTTP：浏览器首页、错误校验、真实接口形状（隔离
   const matches = Array.from({ length: 10 }, (_, i) => ({ hero_id: i === 0 ? 2 : 100+i, rank_tier: 80, player_slot: i < 5 ? i : i+123, ability_upgrades_arr: [5007], purchase_log: [] }));
   const fixture = t.mock.method(globalThis, 'fetch', async input => {
     const url = new URL(input);
-    if (url.pathname.endsWith('herolist')) return Response.json({ result: { data: { heroes: [{ id: 2, name: 'npc_dota_hero_axe', name_loc: '斧王', name_english_loc: 'Axe' }] } } });
+    if (url.pathname.endsWith('herolist')) {
+      const extra = Array.from({ length: 40 }, (_, i) => ({ id: 200 + i, name: `npc_dota_hero_test_${i}`, name_loc: `测试英雄${i}`, name_english_loc: `Test Hero ${i}` }));
+      return Response.json({ result: { data: { heroes: [{ id: 2, name: 'npc_dota_hero_axe', name_loc: '斧王', name_english_loc: 'Axe' }, ...extra] } } });
+    }
     if (url.pathname.endsWith('patchnoteslist')) {
       if (failPatch) return Response.json({}, { status: 503 });
       const patches = [{ patch_number: '7.41', patch_timestamp: 100_000 }];
@@ -232,7 +284,19 @@ test('本地 HTTP：浏览器首页、错误校验、真实接口形状（隔离
   await once(server, 'listening');
   const url = `http://${localHost}:${server.address().port}`;
   const call = (path, init) => actualFetch(url + path, init);
+  const rawHttp = (path, headers = {}) => new Promise((resolveRaw, reject) => {
+    const req = httpRequest({ host: localHost, port: server.address().port, path, headers }, response => {
+      const chunks = []; response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => resolveRaw({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
+    }); req.on('error', reject); req.end();
+  });
   const post = path => call(path, { method: 'POST', headers: { Origin: url, 'Sec-Fetch-Site': 'same-origin' } });
+  const { gunzipSync } = await import('node:zlib');
+  const compressedCatalog = await rawHttp('/api/catalog', { 'Accept-Encoding': 'gzip' });
+  assert.equal(compressedCatalog.status, 200); assert.equal(compressedCatalog.headers['content-encoding'], 'gzip');
+  assert.equal(compressedCatalog.headers['cache-control'], 'no-store'); assert.equal(compressedCatalog.headers.vary, 'Accept-Encoding');
+  assert.equal(compressedCatalog.headers['content-length'], String(compressedCatalog.body.byteLength)); assert.equal(compressedCatalog.headers.etag, undefined);
+  assert.equal(JSON.parse(gunzipSync(compressedCatalog.body)).patch.name, '7.41');
   assert.equal((await call('/')).status, 200);
   assert.equal((await call('/style.css')).headers.get('Content-Type'), 'text/css; charset=utf-8');
   assert.equal((await call('/api/rank?rank=9')).status, 400);

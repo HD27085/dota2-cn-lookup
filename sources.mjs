@@ -77,16 +77,22 @@ function normalizeHeroName(text) {
   return String(text ?? '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '').replace(/^npcdotahero/, '');
 }
 
+const preparedHeroes = new WeakMap();
 export function findHeroes(heroes, query) {
   const key = normalizeHeroName(query);
   if (!key) return { exact: [], suggestions: [] };
   if (/^\d+$/.test(key)) return { exact: heroes.filter(hero => String(hero.id) === key), suggestions: [] };
-  // Keep these ranks in step with the browser's catalogMatches.
-  const score = name => name === key ? 0 : name.startsWith(key) ? 2 : name.includes(key) ? 4 : Infinity;
-  const ranked = heroes.map(hero => ({ hero, score: Math.min(
-    ...[hero.zh, hero.en, hero.slug].map(name => score(normalizeHeroName(name))),
-    ...(hero.aliases ?? []).map(name => score(normalizeHeroName(name)) + 1),
-  ) })).filter(entry => Number.isFinite(entry.score)).sort((a, b) => a.score - b.score || a.hero.id - b.hero.id);
+  // Cache the normalized searchable names per catalogue instance. getHeroes returns
+  // a stable memoized array, so normal searches no longer normalize 800+ aliases each time.
+  let indexed = preparedHeroes.get(heroes);
+  if (!indexed) {
+    indexed = heroes.map(hero => ({ hero, names: [hero.zh, hero.en, hero.slug].map(name => ({ key: normalizeHeroName(name), alias: false })),
+      aliases: (hero.aliases ?? []).map(name => ({ key: normalizeHeroName(name), alias: true })) }));
+    preparedHeroes.set(heroes, indexed);
+  }
+  const score = ({ key: name, alias }) => ((name === key ? 0 : name.startsWith(key) ? 2 : name.includes(key) ? 4 : Infinity) + Number(alias));
+  const ranked = indexed.map(entry => ({ hero: entry.hero, score: Math.min(...entry.names.map(score), ...entry.aliases.map(score)) }))
+    .filter(entry => Number.isFinite(entry.score)).sort((a, b) => a.score - b.score || a.hero.id - b.hero.id);
   const top = ranked[0]?.score;
   return { exact: top <= 1 ? ranked.filter(entry => entry.score === top).map(entry => entry.hero) : [],
     suggestions: ranked.slice(0, 10).map(entry => entry.hero) };
