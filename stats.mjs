@@ -5,7 +5,12 @@ const modeNote = 'OpenDota 公开样本：当前补丁开始后的标准全英�
 const averageNote = '先锋至超凡入圣按对局平均勋章分组，不等同于玩家个人勋章。';
 const immortalNote = '冠绝一世从 OpenDota 最高对局档抽样，再核对英雄使用者可见的个人冠绝勋章；勋章可能不是开赛时记录，且样本偏小。';
 const buildNote = 'OpenDota 当前补丁公开赛事与个别冠绝排位样本，并非 D2PT 7000+ MMR 全量统计。“第 N 次”是技能升级顺序，不一定等于英雄等级；装备为截至节点至少买过一次的比例，不代表库存。';
+const publicSampleLimit = 80_000;
 const rowsByRank = (rows, rank) => rows.find(r => r.rank === rank);
+function isTransientQueryFailure(error) {
+  return error?.cause?.name === 'TimeoutError'
+    || [400, 408, 500, 502, 503, 504].includes(error?.upstreamStatus);
+}
 
 export function rate(count, total) {
   return total > 0 ? Math.round(1000 * count / total) / 10 : null;
@@ -38,10 +43,26 @@ function rankedFilter(since) {
 const fetchRankRows = memoize(key => {
   const [since, hero] = key.split(':').map(Number);
   const id = int(hero, '英雄 ID');
-  return explorer(`SELECT floor(avg_rank_tier/10)::int AS rank, count(*)::int AS picks,
+  const full = `SELECT floor(avg_rank_tier/10)::int AS rank, count(*)::int AS picks,
     count(*) FILTER (WHERE (${id}=ANY(radiant_team))=radiant_win)::int AS wins
     FROM public_matches WHERE ${rankedFilter(since)} AND avg_rank_tier>=10 AND avg_rank_tier<80
-    AND (${id}=ANY(radiant_team) OR ${id}=ANY(dire_team)) GROUP BY 1 ORDER BY 1`);
+    AND (${id}=ANY(radiant_team) OR ${id}=ANY(dire_team)) GROUP BY 1 ORDER BY 1`;
+  const bounded = `SELECT floor(avg_rank_tier/10)::int AS rank, count(*)::int AS picks,
+    count(*) FILTER (WHERE (${id}=ANY(radiant_team))=radiant_win)::int AS wins
+    FROM (SELECT match_id,start_time,duration,lobby_type,game_mode,radiant_win,radiant_team,dire_team,avg_rank_tier,num_rank_tier FROM public_matches
+      ORDER BY match_id DESC LIMIT ${publicSampleLimit}) samples
+    WHERE ${rankedFilter(since)} AND avg_rank_tier>=10 AND avg_rank_tier<80 AND (${id}=ANY(radiant_team) OR ${id}=ANY(dire_team))
+    GROUP BY 1 ORDER BY 1`;
+  return (async () => {
+    try {
+      return { rows: await explorer(full), bounded: false };
+    } catch (error) {
+      if (!isTransientQueryFailure(error)) throw error;
+      // OpenDota can time out on the full-patch aggregate. Fall back to a bounded
+      // window without dropping the patch/ranked filters, and label it as a sample.
+      return { rows: await explorer(bounded), bounded: true };
+    }
+  })();
 }, 12 * MINUTE);
 
 const fetchBoardRows = memoize(async key => {
@@ -55,8 +76,11 @@ const fetchBoardRows = memoize(async key => {
   try {
     return { stats: await explorer(query(matches)), bounded: false };
   } catch (error) {
-    if (error.upstreamStatus !== 400 && error.cause?.name !== 'TimeoutError') throw error;
-    const stats = await explorer(query(`${matches} ORDER BY match_id DESC LIMIT 80000`));
+    if (!isTransientQueryFailure(error)) throw error;
+    const bounded = `SELECT match_id,start_time,duration,lobby_type,game_mode,radiant_team,dire_team,radiant_win,avg_rank_tier,num_rank_tier FROM public_matches
+      ORDER BY match_id DESC LIMIT ${publicSampleLimit}`;
+    const stats = await explorer(query(`SELECT match_id,start_time,duration,lobby_type,game_mode,radiant_team,dire_team,radiant_win,avg_rank_tier,num_rank_tier FROM (${bounded}) public_matches
+      WHERE ${rankedFilter(since)} AND avg_rank_tier>=${rank*10} AND avg_rank_tier<${(rank+1)*10}`));
     return { stats, bounded: true };
   }
 }, 12 * MINUTE);
@@ -171,13 +195,23 @@ const highRankSample = memoize(async key => {
   const [since, hero] = key.split(':').map(Number);
   const limit = hero ? 12 : 24;
   if (hero) int(hero, '英雄 ID');
-  const candidates = await explorer(`SELECT match_id FROM public_matches WHERE ${rankedFilter(since)} AND avg_rank_tier>=75
-    ${hero ? `AND (${hero}=ANY(radiant_team) OR ${hero}=ANY(dire_team))` : ''} ORDER BY match_id DESC LIMIT ${limit}`);
+  const heroFilter = hero ? `AND (${hero}=ANY(radiant_team) OR ${hero}=ANY(dire_team))` : '';
+  let candidates, bounded = false;
+  try {
+    candidates = await explorer(`SELECT match_id FROM public_matches WHERE ${rankedFilter(since)} AND avg_rank_tier>=75
+      ${heroFilter} ORDER BY match_id DESC LIMIT ${limit}`);
+  } catch (error) {
+    if (!isTransientQueryFailure(error)) throw error;
+    bounded = true;
+    candidates = await explorer(`SELECT match_id FROM (SELECT match_id,start_time,duration,lobby_type,game_mode,radiant_win,radiant_team,dire_team,avg_rank_tier,num_rank_tier FROM public_matches
+      ORDER BY match_id DESC LIMIT ${publicSampleLimit}) samples WHERE ${rankedFilter(since)} AND avg_rank_tier>=75
+      ${heroFilter} ORDER BY match_id DESC LIMIT ${limit}`);
+  }
   const results = await Promise.allSettled(candidates.map(r => limitedDetail(Number(r.match_id))));
   const matches = results.flatMap(r => r.status === 'fulfilled' && isRankedDetail(r.value, since) ? [r.value] : []);
   const failed = results.length - matches.length;
   if (failed && !matches.length) throw new Error('OpenDota 未返回可核对勋章的排位详情');
-  return { players: immortalPlayers(matches, hero), matches: matches.length, failed, limit };
+  return { players: immortalPlayers(matches, hero), matches: matches.length, failed, limit, bounded };
 }, 20 * MINUTE);
 
 export function isRankedDetail(m, since) {
@@ -209,11 +243,14 @@ export async function getHeroRanks(patch, hero) {
   const topCounts = top.status === 'fulfilled' ? sampleCounts(top.value.players) : null;
   const rows = RANKS.map((label, idx) => {
     const rank = idx + 1;
-    const data = rank === 8 ? topCounts : aggregates.status === 'fulfilled' ? rowsByRank(aggregates.value, rank) : null;
+    const aggregate = aggregates.status === 'fulfilled' ? aggregates.value : null;
+    const data = rank === 8 ? topCounts : aggregate ? rowsByRank(aggregate.rows, rank) : null;
     const unknown = rank === 8 ? top.status === 'rejected' : aggregates.status === 'rejected';
     return { rank, label, ...summarizeCounts(data), ...(unknown ? { picks: null } : {}) };
   });
-  return { rows, note: [modeNote, averageNote, immortalNote, top.status === 'fulfilled' ? sampleFootnote(top.value) : '',
+  const bounded = aggregates.status === 'fulfilled' && aggregates.value.bounded || top.status === 'fulfilled' && top.value.bounded;
+  const sampleNote = bounded ? `OpenDota 全补丁汇总暂时超时，平均勋章与冠绝候选改用最近最多 ${publicSampleLimit.toLocaleString('en-US')} 场公开对局作为候选样本，再按当前补丁与排位条件筛选；这是有限样本，不代表全补丁全量。` : '';
+  return { rows, bounded, note: [modeNote, averageNote, immortalNote, sampleNote, top.status === 'fulfilled' ? sampleFootnote(top.value) : '',
     aggregates.status === 'rejected' ? `平均勋章统计暂不可用：${aggregates.reason.message}。` : '',
     top.status === 'rejected' ? `冠绝样本暂不可用：${top.reason.message}。` : ''].filter(Boolean).join(' '),
     ...((aggregates.status === 'rejected' && top.status === 'rejected') ? { error: '暂时无法读取胜率数据' } : {}) };
@@ -224,20 +261,24 @@ export async function getRankBoard(patch, rank, heroes) {
   if (!label) throw new Error('无效段位');
   let stats;
   let note = `${modeNote} ${averageNote}`;
+  let bounded = false;
   if (rank === 8) {
     const sample = await highRankSample(`${patch.since}:0`);
+    bounded = sample.bounded;
     const byHero = Map.groupBy(sample.players, r => r.hero_id);
     stats = [...byHero].map(([hero_id, players]) => ({ hero_id, ...sampleCounts(players) }));
     note = `${modeNote} ${immortalNote} ${sampleFootnote(sample)} 榜单是通用抽样，可能与单个英雄的专门抽样不同。`;
   } else {
     const board = await fetchBoardRows(`${patch.since}:${rank}`);
     stats = board.stats;
-    if (board.bounded) note += ' 全补丁汇总暂不可用，榜单按该档最近最多 80,000 场统计。';
+    bounded = board.bounded;
+    if (bounded) note += ' 全补丁汇总暂不可用，榜单按该档最近最多 80,000 场统计。';
   }
+  if (bounded && rank === 8) note += ' 全补丁汇总暂不可用，冠绝候选按最近最多 80,000 场公开对局统计。';
   const byId = new Map(stats.map(row => [row.hero_id, row]));
   const rows = heroes.map(hero => ({ hero, ...summarizeCounts(byId.get(hero.id)) }))
     .sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1) || b.picks - a.picks || a.hero.id - b.hero.id);
-  return { patch, rank, label, rows, note };
+  return { patch, rank, label, rows, bounded, note };
 }
 
 const fetchLeagues = memoize(key => {

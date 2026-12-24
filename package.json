@@ -6,6 +6,6 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "start": "node dota.mjs --serve --open",
-    "test": "node dota.test.mjs && node pro-lineup.test.mjs && node updater.test.mjs && node theme.test.mjs && node frontend-loading.test.mjs"
+    "test": "node dota.test.mjs && node pro-lineup.test.mjs && node updater.test.mjs && node theme.test.mjs && node frontend-loading.test.mjs && node stats-fallback.test.mjs"
   }
 }
