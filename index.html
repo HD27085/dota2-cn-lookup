@@ -8,7 +8,7 @@
   <title>Dota 2 中文查询工具</title>
   <link rel="stylesheet" href="./style.css">
   <script src="./theme.js"></script>
-  <script src="./app.js" defer></script>
+  <script type="module" src="./app.js"></script>
 </head>
 <body>
   <svg class="icon-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -261,6 +261,7 @@
           <header class="panel-heading">
             <span class="panel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-item"/></svg></span>
             <div><p class="section-code">04 / ITEM TIMINGS</p><h3 id="hero-item-title">分时装备</h3><p class="panel-copy">查看截至各节点的累计购入场次、累计购入率和首购中位时间。</p></div>
+            <p id="purchase-sample" class="sample-badge"></p>
           </header>
           <div id="hero-items"></div>
         </section>
@@ -336,6 +337,14 @@
   <footer class="site-footer frame">
     <p><svg class="icon" aria-hidden="true"><use href="#icon-brand"/></svg><span>Dota 2 中文查询工具</span><span class="footer-divider" aria-hidden="true">·</span><span>独立数据工具</span></p>
     <p id="patch-since" hidden></p>
+    <details id="runtime" class="runtime">
+      <summary>本机运行情况</summary>
+      <div class="runtime-heading">
+        <span id="runtime-status" role="status"></span>
+        <button type="button" id="runtime-reload">刷新运行情况</button>
+      </div>
+      <dl id="runtime-data"></dl>
+    </details>
   </footer>
 </body>
 </html>

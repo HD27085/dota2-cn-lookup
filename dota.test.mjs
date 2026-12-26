@@ -108,8 +108,13 @@ test('核心装备是实际同场购入的路线，情境策略保留购买分�
 });
 
 test('只统计可见的个人冠绝勋章，并用阵营字段判断结果', () => {
-  const players = [{ hero_id: 2, rank_tier: 80, player_slot: 128 }, { hero_id: 17, rank_tier: 75, player_slot: 1 }];
-  const match = { match_id: 1, start_time: 100, duration: 600, lobby_type: 7, game_mode: 22, radiant_win: false, players: [...players, ...Array(8).fill({})] };
+  const players = [0,1,2,3,4,128,129,130,131,132].map(slot => ({
+    hero_id: slot === 128 ? 2 : 10 + slot, rank_tier: slot === 128 ? 80 : 75, player_slot: slot,
+  }));
+  const match = { match_id: 1, start_time: 100, duration: 600, lobby_type: 7, game_mode: 22, radiant_win: false, players };
+  for (const invalid of [{ hero_id: 2 }, { hero_id: 0 }, { player_slot: 1 }, { player_slot: 5 }]) {
+    assert.equal(isRankedDetail({ ...match, players: [{ ...players[0], ...invalid }, ...players.slice(1)] }, 100), false);
+  }
   assert.equal(isRankedDetail(match, 100), true);
   assert.equal(isRankedDetail(match, 101), false);
   assert.equal(isRankedDetail({ ...match, lobby_type: 0 }, 100), false);
@@ -135,8 +140,13 @@ test('装备在节点内按场去重、只统计达到节点且有购买日志�
     { duration: 1600, purchases: [{ key: 'tango', time: -55 }, { key: 'blink', time: 1100 }, { key: 'blink', time: 500 }, { key: 'recipe_blink', time: 200 }] },
     { duration: 900, purchases: [{ key: 'blink', time: 600 }, { key: 'tango', time: 0 }] },
     { duration: 2200, purchases: null },
+    { duration: 2200, purchases: [] },
+    { duration: 2200, purchases: [null, { key: 'recipe_blink', time: 20 }, { key: 'blink', time: 2300 }] },
   ], list);
   assert.equal(stats.purchaseSample, 2);
+  assert.equal(stats.equipmentPlans.sample, 2);
+  assert.equal(stats.items.at(-1).total, 2);
+  assert.equal(stats.items.at(-1).items.find(x => x.key === 'blink').rate, 100);
   assert.equal(stats.items[0].items.find(x => x.key === 'tango').count, 1);
   assert.equal(stats.items[1].items.find(x => x.key === 'blink').median, 550);
   assert.equal(stats.items[2].total, 1);
@@ -218,10 +228,13 @@ test('静态资源支持 gzip、ETag 重验证与 HEAD；动态数据仍不缓�
     request.on('error', reject);
     request.end();
   });
-  for(const path of ['/','/style.css','/app.js','/theme.js']){
+  for(const path of ['/','/style.css','/app.js','/theme.js','/frontend/images.js','/frontend/update.js','/frontend/metrics.js','/frontend/hero-panels.js']){
     const raw=await readFile(new URL(`.${path==='/'?'/index.html':path}`,import.meta.url));
     const response=await rawRequest(path,{headers:{'Accept-Encoding':'gzip'}});
-    assert.equal(response.status,200);assert.equal(response.headers['content-encoding'],'gzip');
+    assert.equal(response.status,200);
+    if (path.endsWith('.js')) assert.match(response.headers['content-type'], /javascript/);
+    if (raw.length < 1024) { assert.deepEqual(response.body, raw); continue; }
+    assert.equal(response.headers['content-encoding'],'gzip');
     assert.equal(response.headers.vary,'Accept-Encoding');assert.equal(response.headers['cache-control'],'no-cache');
     assert.equal(response.headers['content-length'],String(response.body.byteLength));assert.deepEqual(gunzipSync(response.body),raw);
     const etag=response.headers.etag;assert.match(etag,/^"[\w-]+"$/);assert.equal(response.headers['x-content-type-options'],'nosniff');

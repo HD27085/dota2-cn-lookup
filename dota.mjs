@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import { stdout } from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { CDN, D2PT, VALVE, clearMetadataCaches, findHeroes, getHeroes, getPatch } from './sources.mjs';
+import { CDN, D2PT, VALVE, clearMetadataCaches, findHeroes, getHeroes, getPatch, runtimeStats, withQuery } from './sources.mjs';
 import { RANKS, clearStatsCaches, getBuilds, getHeroRanks, getLineupStats, getRankBoard } from './stats.mjs';
 import { createUpdater } from './updater.mjs';
 
@@ -141,6 +141,7 @@ const assetEntries = new Map([
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
   ['/theme.js', ['theme.js', 'text/javascript; charset=utf-8']],
+  ...['images', 'update', 'metrics', 'hero-panels'].map(name => [`/frontend/${name}.js`, [`frontend/${name}.js`, 'text/javascript; charset=utf-8']]),
 ]);
 let assetsPromise;
 const assetTag = bytes => `"${createHash('sha256').update(bytes).digest('base64url').slice(0, 22)}"`;
@@ -158,11 +159,24 @@ export const acceptAssetEncoding = (header = '') => String(header).split(',').so
 });
 const etagMatches = (header = '', tag) => header.split(',').some(value => { const trimmed = value.trim(); return trimmed === '*' || trimmed.replace(/^W\//, '') === tag; });
 
+// One GET owns one subscription. A coalesced refresh lives until its last client leaves.
+function watchQuery(res, task, load) {
+  task.clients++;
+  const close = () => {
+    if (--task.clients === 0 && !res.writableFinished) task.controller.abort();
+  };
+  res.once('close', close);
+  task.promise ??= withQuery(task.controller.signal, load);
+  return task.promise;
+}
+
 export function makeServer({ refreshCooldownMs = 6000, updater = createUpdater() } = {}) {
   let runningRefresh;
   let nextRefreshAt = 0;
   return createServer(async (req, res) => {
+    const query = load => watchQuery(res, { clients: 0, controller: new AbortController() }, load);
     const json = (value, status = 200) => {
+      if (res.destroyed) return;
       const raw = Buffer.from(JSON.stringify(value));
       const compress = raw.length >= 1024 && acceptAssetEncoding(req.headers['accept-encoding']);
       const body = compress ? gzipSync(raw) : raw;
@@ -209,9 +223,9 @@ export function makeServer({ refreshCooldownMs = 6000, updater = createUpdater()
         const params = url.searchParams;
         const selection = refreshSelection(...['q', 'rank', 'radiant', 'dire', 'scope', 'positions'].map(name => getUnique(params, name)));
         const key = JSON.stringify(selection);
-        if (runningRefresh) {
+        if (runningRefresh && !runningRefresh.controller.signal.aborted) {
           if (runningRefresh.key !== key) return json({ error: '另一项刷新还在进行，请稍后再试' }, 409);
-          return json(await runningRefresh.promise);
+          return json(await watchQuery(res, runningRefresh));
         }
         const wait = nextRefreshAt - Date.now();
         if (wait > 0) {
@@ -219,20 +233,25 @@ export function makeServer({ refreshCooldownMs = 6000, updater = createUpdater()
           return json({ error: '刷新过于频繁，请几秒后重试' }, 429);
         }
         nextRefreshAt = Date.now() + refreshCooldownMs;
-        const promise = refreshData(selection).finally(() => { runningRefresh = undefined; });
-        runningRefresh = { key, promise };
-        return json(await promise);
+        const refresh = { key, clients: 0, controller: new AbortController() };
+        runningRefresh = refresh;
+        try {
+          return json(await watchQuery(res, refresh, () => refreshData(selection)));
+        } finally {
+          if (runningRefresh === refresh) runningRefresh = undefined;
+        }
       }
       if (req.method !== 'GET' && !(req.method === 'HEAD' && assetEntries.has(url.pathname))) {
         res.setHeader('Allow', 'GET');
         return json({ error: '此接口仅支持 GET 请求' }, 405);
       }
-      if (url.pathname === '/api/catalog') return json(await catalog());
-      if (url.pathname === '/api/lookup') return json(await lookup(url.searchParams.get('q')));
-      if (url.pathname === '/api/rank') return json(await board(url.searchParams.get('rank')));
+      if (url.pathname === '/api/runtime') return json(runtimeStats());
+      if (url.pathname === '/api/catalog') return json(await query(catalog));
+      if (url.pathname === '/api/lookup') return json(await query(() => lookup(url.searchParams.get('q'))));
+      if (url.pathname === '/api/rank') return json(await query(() => board(url.searchParams.get('rank'))));
       if (url.pathname === '/api/lineup') {
         const selection = parseLineup(...['radiant', 'dire', 'rank', 'scope', 'positions'].map(name => getUnique(url.searchParams, name)));
-        return json(await lineup(selection));
+        return json(await query(() => lineup(selection)));
       }
       if (url.pathname === '/favicon.ico') { res.writeHead(204); return res.end(); }
       const asset = assetEntries.get(url.pathname);

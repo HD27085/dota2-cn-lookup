@@ -8,7 +8,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { buildWindows } from './build-windows.mjs';
+import { applicationAssets, buildWindows } from './build-windows.mjs';
 
 const [, , runtime, runtimeLicense] = process.argv;
 assert.ok(process.platform === 'win32' && process.arch === 'x64' && runtime && runtimeLicense,
@@ -126,7 +126,11 @@ async function scenario(previous, payload, resultVersion, resultPhase, tamper = 
 
 try {
   const launcher = join(temp,'fixture-launch.mjs');
-  await writeFile(launcher,fixture + await readFile(new URL('./windows-launch.mjs',import.meta.url),'utf8'));
+  // Both fixture versions must read every bundled app asset directly from VFS,
+  // including lazily loaded frontend modules that startup alone won't exercise.
+  const names = Object.keys(await applicationAssets());
+  const verifyAssets = `for (const name of ${JSON.stringify(names)}) await readFile(new URL('./' + name, import.meta.url));\n`;
+  await writeFile(launcher,fixture + verifyAssets + await readFile(new URL('./windows-launch.mjs',import.meta.url),'utf8'));
   const nextManifest = join(temp,'next-package.json');
   await writeFile(nextManifest,JSON.stringify({...manifest,version:newer}));
   const previous = await buildWindows({runtime,runtimeLicense,launcher,output:join(temp,'old.exe')});

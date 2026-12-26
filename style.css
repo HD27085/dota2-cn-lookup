@@ -236,6 +236,9 @@ kbd { display: inline-flex; min-inline-size: 17px; min-block-size: 17px; align-i
 
 .sample-badge, .item-period-total { flex: none; border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; background: var(--surface-raised); color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .sample-badge { margin-inline-start: auto; }
+.sample-summary { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 10px; }
+.sample-summary .sample-badge { margin-inline-start: 0; }
+.sample-summary .sample-badge, #purchase-sample { max-inline-size: 100%; }
 .sample-badge strong, .item-period-total strong { color: var(--accent); }
 .sample-flag { display: inline-block; margin-inline-start: 4px; padding-inline: 3px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); border-radius: 4px; color: var(--accent); font-size: 10px; line-height: 1.5; white-space: nowrap; }
 .skill-toolbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; margin-inline-start: auto; }
@@ -398,6 +401,14 @@ kbd { display: inline-flex; min-inline-size: 17px; min-block-size: 17px; align-i
 .site-footer { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 5px 14px; padding-block: 15px 19px; border-block-start: 1px solid var(--line-soft); color: var(--quiet); font-size: 12px; }
 .site-footer p:first-child { display: flex; align-items: center; gap: 6px; }
 .site-footer .icon { color: var(--accent); font-size: 17px; }
+.runtime { inline-size: 100%; color: var(--muted); }
+.runtime summary { cursor: pointer; color: var(--accent); inline-size: fit-content; padding-block: 5px; }
+.runtime-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.runtime button { color: var(--accent); border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 4px 9px; }
+.runtime button:disabled { color: var(--muted); cursor: wait; }
+.runtime dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 8px; margin-block: 10px 0; }
+.runtime dl > div { padding: 8px 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); }
+.runtime dd { margin: 2px 0 0; font: 600 14px/1.5 var(--mono); color: var(--text); overflow-wrap: anywhere; }
 .footer-divider { color: var(--quiet); }
 #patch-since { overflow-wrap: anywhere; }
 

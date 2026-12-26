@@ -1,11 +1,32 @@
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const assets = ['dota.mjs', 'sources.mjs', 'hero-aliases.mjs', 'stats.mjs', 'updater.mjs', 'update-windows.mjs', 'index.html', 'style.css', 'theme.js', 'app.js'];
+
+// SEA VFS keys are URL paths, not Windows paths. Keep root assets explicit and
+// discover production modules only inside the two application source trees.
+export async function applicationAssets(base = root) {
+  const names = [...assets];
+  async function collect(directory, suffix) {
+    for (const entry of await readdir(join(base, directory), { withFileTypes: true })) {
+      const name = entry.name;
+      if (name.startsWith('.') || ['test', 'tests', '__tests__', 'node_modules'].includes(name)) continue;
+      const relative = `${directory}/${name}`;
+      if (entry.isDirectory()) await collect(relative, suffix);
+      else if (entry.isFile() && name.endsWith(suffix) && !/\.(test|spec)\.m?js$/.test(name)) names.push(relative);
+    }
+  }
+  for (const entry of await readdir(base, { withFileTypes: true })) {
+    if (entry.name === 'scheduler.mjs' && entry.isFile()) names.push(entry.name);
+    if (entry.name === 'stats' && entry.isDirectory()) await collect('stats', '.mjs');
+    if (entry.name === 'frontend' && entry.isDirectory()) await collect('frontend', '.js');
+  }
+  return Object.fromEntries(names.sort().map(name => [name, join(base, name)]));
+}
 
 export async function buildWindows({ runtime, runtimeLicense, output, launcher = new URL('./windows-launch.mjs', import.meta.url),
   packageFile = join(root, 'package.json') }) {
@@ -21,7 +42,7 @@ export async function buildWindows({ runtime, runtimeLicense, output, launcher =
     const config = {
       main: 'launch.mjs', mainFormat: 'module', output: compiled,
       useVfs: true, execArgvExtension: 'none', disableExperimentalSEAWarning: true,
-      assets: { ...Object.fromEntries(assets.map(s => [s, join(root, s)])), 'package.json': resolve(packageFile),
+      assets: { ...await applicationAssets(), 'package.json': resolve(packageFile),
         'NODE-LICENSE.txt': resolve(runtimeLicense) },
     };
     await writeFile(join(stage, 'sea-config.json'), JSON.stringify(config));

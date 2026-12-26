@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import vm from 'node:vm';
-
-const source = await readFile('app.js', 'utf8');
-function slice(start, end) {
-  const from = source.indexOf(start), to = source.indexOf(end, from + start.length);
-  assert.ok(from >= 0 && to > from, `${start} → ${end}`);
-  return source.slice(from, to);
-}
+import { createHeroPanels } from './frontend/hero-panels.js';
+import { createPictures } from './frontend/images.js';
+import { runtimeRows, sampleLabels, setupRuntime } from './frontend/metrics.js';
+import { setupSoftwareUpdate } from './frontend/update.js';
 
 class Node {
   constructor(tag = 'div') {
@@ -21,6 +16,10 @@ class Node {
   append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } }
   replaceChildren(...nodes) { for (const node of this.children) node.parent = null; this.children = []; this.append(...nodes); }
   addEventListener(type, listener) { this.listeners.set(type, listener); }
+  querySelectorAll(selector) {
+    assert.equal(selector, 'img[data-src]');
+    return this.children.flatMap(node => node.tag === 'img' && node.dataset.src ? [node] : node.querySelectorAll(selector));
+  }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this); this.parent = null; }
 }
 
@@ -32,12 +31,11 @@ function images() {
     observe(node) { observed.add(node); }
     unobserve(node) { observed.delete(node); }
   }
-  const context = vm.createContext({
-    window: { IntersectionObserver: Observer }, console,
+  const context = createPictures({
+    Observer,
     element: tag => new Node(tag), icon: () => new Node('svg'),
     webUrl: value => /^https:\/\//.test(value ?? '') ? value : '',
   });
-  vm.runInContext(slice('  const pictureObserver', '  class ApiError'), context);
   return { context, observed, intersect(nodes, intersecting = true) { callback(nodes.map(target => ({ target, isIntersecting: intersecting }))); } };
 }
 
@@ -77,8 +75,7 @@ function images() {
 
 {
   // Without IntersectionObserver the standard native lazy-loading attribute still applies immediately.
-  const context = vm.createContext({ window: {}, console, element: tag => new Node(tag), icon: () => new Node('svg'), webUrl: value => value });
-  vm.runInContext(slice('  const pictureObserver', '  class ApiError'), context);
+  const context = createPictures({ Observer: null, element: tag => new Node(tag), icon: () => new Node('svg'), webUrl: value => value });
   const container = new Node();
   context.picture(container, 'item', 'https://cdn.example/native.png', true);
   assert.equal(container.children.find(node => node.tag === 'img').src, 'https://cdn.example/native.png');
@@ -93,16 +90,17 @@ function renderer(initialMode = 'simple') {
   const state = { route: { view: 'hero' }, skillMode: initialMode };
   const rendered = [];
   const dataWith = id => ({ hero: { id }, ranks: {}, builds: { id } });
-  const context = vm.createContext({
-    state, window: { requestAnimationFrame: fn => { frames.push(fn); return frames.length; } }, console,
+  const pictures = images();
+  const context = createHeroPanels({
+    state, schedule: fn => frames.push(fn),
     $: id => containers[id],
+    releasePictures: pictures.context.releasePictures,
     renderModule(id, render) { render(); },
     renderRankStats: () => rendered.push('ranks'), renderSimpleSkills: value => rendered.push(`simple:${value.id}`),
     renderSkills: value => rendered.push(`skills:${value.id}`), renderRoutes: value => rendered.push(`routes:${value.id}`),
     renderEquipmentPlans: (_, hero) => rendered.push(`plans:${hero.id}`), renderItems: value => rendered.push(`items:${value.id}`),
   });
-  vm.runInContext(slice('  let heroPaint = 0;', '  async function fetchHero'), context);
-  return { context, frames, state, rendered, dataWith, ids, containers,
+  return { context, frames, state, rendered, dataWith, ids, containers, pictures,
     step() { assert.ok(frames.length, 'expected a scheduled frame'); frames.shift()(); },
     drain() { while (frames.length) this.step(); } };
 }
@@ -125,7 +123,18 @@ function renderer(initialMode = 'simple') {
   assert.equal(h.rendered.length, 6, 'mode redraws are idempotent');
 
   const b = h.dataWith('B');
+  const pending = ['hero-equipment-plans', 'hero-items'].map(id => {
+    const details = new Node('details'), imageBox = new Node('span');
+    details.append(imageBox);
+    h.containers[id].append(details);
+    h.pictures.context.picture(imageBox, 'item', 'https://cdn.example/hidden.png', true);
+    return imageBox.children[1];
+  });
+  assert.equal(h.pictures.observed.size, 2);
   h.context.renderDeferredHero(b);
+  assert.equal(h.pictures.observed.size, 0, 'refresh releases nested equipment images');
+  h.pictures.intersect(pending);
+  assert.ok(pending.every(image => !image.src), 'queued callbacks must not start stale image requests');
   assert.ok(h.ids.every(id => h.containers[id].children.length === 0), 'previous hero panels are cleared before the deferred paint');
   h.drain();
   assert.deepEqual(h.rendered.slice(6), ['ranks', 'skills:B', 'routes:B', 'plans:B', 'items:B']);
@@ -148,6 +157,8 @@ function renderer(initialMode = 'simple') {
   h.context.renderDeferredHero(h.dataWith('E'));
   h.step();
   h.state.route.view = 'home';
+  h.context.clearHeroPanels();
+  h.state.route.view = 'hero';
   h.drain();
   assert.deepEqual(h.rendered, [], 'leaving the hero screen cancels pending panel work');
 }
@@ -158,3 +169,51 @@ function renderer(initialMode = 'simple') {
   assert.deepEqual(h.rendered, ['ranks', 'skills:F', 'routes:F', 'plans:F', 'items:F']);
 }
 console.log('PASS deferred hero paint, on-demand detailed skills, switch/refresh cancellation and stale DOM clearing');
+
+{
+  const coverage = { matches: 6, failed: 2, limit: 12 };
+  const labels = sampleLabels({ aggregateBounded: false, immortalBounded: true, coverage, rows: [{ rank: 2, picks: 300 }] });
+  assert.deepEqual(labels, ['平均勋章 · 全补丁公开样本', '冠绝 · 个人勋章抽样（有限候选）', '核验通过 6 / 8 场（上限 12）', '2 场未通过或请求失败']);
+  assert.deepEqual(sampleLabels({ bounded: true, rows: [{ picks: 0 }] }, 2), ['平均勋章 · 有限样本']);
+  assert.deepEqual(sampleLabels({ aggregateBounded: false, rows: [{ rank: 1, picks: null }] }), []);
+  assert.equal(sampleLabels({ bounded: false, coverage }, 8)[0], '冠绝 · 个人勋章抽样');
+  assert.deepEqual(sampleLabels({ bounded: false, coverage: null }, 8), []);
+  assert.equal(typeof setupSoftwareUpdate, 'function');
+}
+console.log('PASS independent rank scopes, candidate coverage and unavailable states');
+
+{
+  const nodes = new Map();
+  const $ = id => { if (!nodes.has(id)) nodes.set(id, new Node()); return nodes.get(id); };
+  const element = (tag, name, value) => Object.assign(new Node(tag), { textContent: value });
+  const metrics = { requests: 3, averageMs: 5.2, cacheHits: 1, cacheMisses: 3, hitRate: 25, running: 1, queued: 2, cancelled: 0 };
+  assert.equal(runtimeRows(metrics)[2][1], '25%');
+  assert.equal(runtimeRows({ ...metrics, hitRate: null })[2][1], '—');
+  assert.throws(() => runtimeRows({ ...metrics, hitRate: 200 }));
+  const calls = [];
+  setupRuntime({ $, element, getJson: (url, signal) => new Promise(resolve => calls.push({ url, signal, resolve })) });
+  const panel = $('runtime'), reload = $('runtime-reload'), list = $('runtime-data');
+  assert.equal(calls.length, 0);
+  panel.open = true;
+  const first = panel.listeners.get('toggle')();
+  await reload.listeners.get('click')();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/api/runtime');
+  panel.open = false;
+  panel.listeners.get('toggle')();
+  assert.ok(calls[0].signal.aborted);
+  panel.open = true;
+  const second = panel.listeners.get('toggle')();
+  calls[1].resolve(metrics);
+  await second;
+  calls[0].resolve(null);
+  await first;
+  assert.equal(list.children.length, 7);
+  assert.equal(reload.disabled, false);
+  const retry = reload.listeners.get('click')();
+  calls[2].resolve({});
+  await retry;
+  assert.equal(list.children.length, 0);
+  assert.match($('runtime-status').textContent, /重试/);
+}
+console.log('PASS runtime metrics are on demand, cancellable, validated and retryable');

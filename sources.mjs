@@ -1,4 +1,6 @@
 import { aliasesByHeroId } from './hero-aliases.mjs';
+import { memoize, networkRequest } from './scheduler.mjs';
+export { memoize, runtimeStats, withQuery } from './scheduler.mjs';
 
 export const VALVE = 'https://www.dota2.com';
 export const D2PT = 'https://dota2protracker.com';
@@ -8,16 +10,30 @@ export const SCHINESE = 'language=schinese';
 export const MINUTE = 60_000;
 
 export async function request(url, { json = true, timeout = 18_000 } = {}) {
+  return networkRequest(timeout, signal => readSource(url, json, signal));
+}
+
+async function readSource(url, json, signal) {
   const source = new URL(url).hostname;
   let response;
   try {
-    response = await fetch(url, { signal: AbortSignal.timeout(timeout), headers: { Accept: json ? 'application/json' : 'text/html' } });
+    response = await fetch(url, { signal, headers: { Accept: json ? 'application/json' : 'text/html' } });
   } catch (error) {
     throw new Error(`${source}：${error.name === 'TimeoutError' ? '请求超时' : '网络连接失败'}`, { cause: error });
   }
   if (!response.ok) {
     const error = new Error(`${source}：HTTP ${response.status}${response.status === 429 ? '（请求频率受限，请稍后再试）' : ''}`);
     error.upstreamStatus = response.status;
+    if (response.status === 400 && source === new URL(OD).hostname) {
+      const body = await response.json().catch(() => null);
+      const reason = body?.err ?? body?.error ?? body?.message ?? body;
+      error.queryTimeout = typeof reason === 'string' && /\b(?:query read timeout|statement timeout|query timed out)\b/i.test(reason);
+    }
+    if (response.status === 429) {
+      const retry = response.headers.get('retry-after');
+      const ms = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now();
+      if (Number.isFinite(ms) && ms > 0) error.retryAfterMs = ms;
+    }
     throw error;
   }
   try {
@@ -25,29 +41,6 @@ export async function request(url, { json = true, timeout = 18_000 } = {}) {
   } catch (error) {
     throw new Error(`${source}：返回的数据无法读取`, { cause: error });
   }
-}
-
-export function memoize(load, ttl) {
-  const entries = new Map();
-  const get = (key = '') => {
-    const previous = entries.get(key);
-    if (previous && (previous.pending || previous.expires > Date.now())) return previous.promise;
-    // Keep completed entries small for a long-lived local server.
-    for (const [k, entry] of entries) if (!entry.pending && entry.expires <= Date.now()) entries.delete(k);
-    const entry = { pending: true };
-    entry.promise = Promise.resolve().then(() => load(key)).then(result => {
-      entry.pending = false;
-      entry.expires = Date.now() + ttl;
-      return result;
-    }, error => {
-      if (entries.get(key) === entry) entries.delete(key);
-      throw error;
-    });
-    entries.set(key, entry);
-    return entry.promise;
-  };
-  get.clear = () => entries.clear();
-  return get;
 }
 
 export function latestPatch({ patches }, now = Date.now() / 1000) {
