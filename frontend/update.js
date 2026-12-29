@@ -108,11 +108,16 @@ export function setupSoftwareUpdate({ $, countText, ApiError, isRecord, text, me
     render();
     try {
       snapshot = await request('check', { post: true });
+      if (['downloading', 'verifying', 'restarting'].includes(snapshot.phase)) {
+        await finishInstall(snapshot.latest);
+      }
     } catch (error) {
-      problem = error instanceof ApiError ? error.message : '无法连接本机更新服务，请确认工具仍在运行。';
+      problem = action === 'check' && !(error instanceof ApiError)
+        ? '无法连接本机更新服务，请确认工具仍在运行。' : message(error) || phases.error;
+      reconnecting = false;
     } finally {
       attention = !dialog.open;
-      action = '';
+      if (action !== 'reload') action = '';
       render();
     }
   }
@@ -142,6 +147,18 @@ export function setupSoftwareUpdate({ $, countText, ApiError, isRecord, text, me
     throw new Error('等待更新已超过 15 分钟，网页停止查询状态。若工具仍在更新，请等待；若本机服务未恢复，请手动启动工具。');
   }
 
+  async function finishInstall(target) {
+    // Keep the action locked across checks, polling and reload, even with the dialog closed.
+    action = 'watch';
+    if (!target) throw new Error('无法确认正在安装的目标版本。请检查工具状态，再重试检查更新。');
+    if (snapshot.error) throw new Error(snapshot.error);
+    render();
+    await watchInstall(target);
+    action = 'reload';
+    render();
+    window.location.reload(); // Refresh this tab without changing its route.
+  }
+
   async function startInstall() {
     if (!canInstall()) return;
     const target = snapshot.latest;
@@ -152,12 +169,7 @@ export function setupSoftwareUpdate({ $, countText, ApiError, isRecord, text, me
       const params = new URLSearchParams({ version: target.version });
       snapshot = { ...await request(`install?${params}`, { post: true, accepted: true }), latest: target };
       if (snapshot.phase === 'error' || snapshot.error) throw new ApiError(202, snapshot, phases.error);
-      action = 'watch';
-      render();
-      await watchInstall(target);
-      action = 'reload';
-      render();
-      window.location.reload(); // Refresh this tab without changing its route.
+      await finishInstall(target);
     } catch (error) {
       problem = action === 'start' && !(error instanceof ApiError)
         ? '无法确认本机是否已接收更新请求。请检查工具状态；若网页无法连接，请手动启动工具。'

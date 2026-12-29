@@ -29,6 +29,9 @@ const fixtureAsset = 'https://github.com/HD27085/dota2-cn-lookup/releases/downlo
 const fixtureCdn = 'https://release-assets.githubusercontent.com/test-fixture';
 const {D2_FIXTURE_PAYLOAD, D2_FIXTURE_SHA256, D2_FIXTURE_PIDS} = process.env;
 fixtureAppend(D2_FIXTURE_PIDS, JSON.stringify({pid:process.pid,kind:process.argv[2]})+'\\n');
+if (process.env.D2_FIXTURE_NO_RECEIPT && process.env.DOTA2_RESTART_PID_FILE && !process.env.DOTA2_CN_UPDATE_ROLLBACK) {
+  delete process.env.DOTA2_RESTART_PID_FILE;
+}
 globalThis.fetch = (input, init) => {
   if (input === fixtureApi) return Promise.resolve(Response.json({tag_name:'v${newer}',draft:false,prerelease:false,assets:[{
     name:'Dota2-CN-Tool-v${newer}-win-x64.exe',state:'uploaded',browser_download_url:fixtureAsset,
@@ -64,7 +67,7 @@ async function assertUntil(get, predicate, description, ms = 40000) {
   throw new Error(`${description}: ${JSON.stringify(last)}`);
 }
 
-async function scenario(previous, payload, resultVersion, resultPhase, tamper = false) {
+async function scenario(previous, payload, resultVersion, resultPhase, tamper = false, noReceipt = false, emptyLock = false) {
   const folder = await mkdtemp(join(temp, 'isolated-'));
   const exe = join(folder, 'Dota 2 中文工具 测试.exe');
   const pids = join(folder, 'test-processes.jsonl');
@@ -74,7 +77,8 @@ async function scenario(previous, payload, resultVersion, resultPhase, tamper = 
   const port = await freePort();
   const root = `http://127.0.0.1:${port}`;
   const env = { SystemRoot: process.env.SystemRoot, PATH: `${process.env.SystemRoot}\\System32`, PORT: String(port),
-    D2_FIXTURE_PAYLOAD: payload, D2_FIXTURE_SHA256: tamper ? '0'.repeat(64) : payloadSum, D2_FIXTURE_PIDS: pids };
+    D2_FIXTURE_PAYLOAD: payload, D2_FIXTURE_SHA256: tamper ? '0'.repeat(64) : payloadSum, D2_FIXTURE_PIDS: pids,
+    ...(noReceipt ? { D2_FIXTURE_NO_RECEIPT: '1' } : {}) };
   const child = spawn(exe, ['--serve'], { cwd: folder, env, stdio: 'inherit', windowsHide: true });
   const closed = once(child, 'close'); closed.catch(() => {});
   const get = () => fetch(`${root}/api/update/status`, { signal: AbortSignal.timeout(1200) }).then(r => r.json());
@@ -83,6 +87,10 @@ async function scenario(previous, payload, resultVersion, resultPhase, tamper = 
   try {
     await assertUntil(get, s => s.currentVersion===prior && s.automatic, 'isolated executable did not start');
     assert.deepEqual((await readdir(folder)).sort(), ['Dota 2 中文工具 测试.exe','test-processes.jsonl'].sort());
+    if (emptyLock) {
+      const key = createHash('sha256').update('Dota 2 中文工具 测试.exe'.toLowerCase()).digest('hex').slice(0, 20);
+      await writeFile(join(folder, `.dota2-update-${key}.lock`), '');
+    }
     const checked = await (await post('check')).json();
     assert.equal(checked.phase, 'available'); assert.equal(checked.latest.version, newer);
     assert.equal(checked.latest.size,(await stat(payload)).size);
@@ -99,9 +107,18 @@ async function scenario(previous, payload, resultVersion, resultPhase, tamper = 
       const names = await assertUntil(() => readdir(folder), listing => !listing.some(n => n.endsWith('.lock')), 'updater did not release its install lock');
       const stageName = names.find(n=>/^\.dota2-update-[a-z0-9]{6}$/i.test(n));
       assert.ok(stageName); assert.equal(await checksum(join(folder,stageName,'previous.exe')),previousSum);
+      const records = (await readFile(pids,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+      await assertUntil(() => {
+        try { process.kill(records[1].pid, 0); return false; } catch (error) { if (error.code==='ESRCH') return true; throw error; }
+      }, done => done, 'helper must exit without terminating the independent replacement');
+      assert.equal((await get()).currentVersion, resultVersion);
       if (resultPhase==='error') assert.match(result.error,/重新启动原版本/);
+      if (noReceipt) {
+        assert.equal(records.length, 4, 'initial, helper, failed new version, and restored version must all start');
+        assert.throws(()=>process.kill(records[2].pid,0), {code:'ESRCH'}, 'unacknowledged new version must be terminated before rollback');
+      }
     }
-    console.log(`PASS ${tamper?'不可校验的包不替换':resultPhase==='error'?'启动不成功自动回滚':'完整替换并同端口重启'}: ${result.currentVersion}`);
+    console.log(`PASS ${noReceipt?'无回执进程可靠终止并回滚':tamper?'不可校验的包不替换':resultPhase==='error'?'启动不成功自动回滚':emptyLock?'遗留空锁回收并完整更新':'完整替换并同端口重启'}: ${result.currentVersion}`);
   } catch (error) {
     const records = (await readFile(pids,'utf8').catch(()=> '')).trim().split('\n').filter(Boolean).map(line=>JSON.parse(line));
     const files = await readdir(folder);
@@ -137,6 +154,8 @@ try {
   const next = await buildWindows({runtime,runtimeLicense,launcher,packageFile:nextManifest,output:join(temp,'new.exe')});
   const broken = join(temp,'broken.exe'); await writeFile(broken,'MZ not a runnable PE');
   await scenario(previous,next,newer,'idle');
+  await scenario(previous,next,prior,'error',false,true);
+  await scenario(previous,next,newer,'idle',false,false,true);
   await scenario(previous,broken,prior,'error');
   await scenario(previous,broken,prior,'error',true);
 } finally {

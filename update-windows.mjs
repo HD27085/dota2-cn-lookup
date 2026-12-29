@@ -1,8 +1,9 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { copyFile, lstat, mkdtemp, open, readFile, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { appVersion, compareVersions, maxAssetSize, UpdateError } from './updater.mjs';
 
@@ -25,9 +26,11 @@ async function digest(file, size) {
   return hash.digest('hex');
 }
 
-async function spawnExe(file, args, env) {
+export async function spawnWindowsExecutable(file, args, env, { stdio = 'ignore' } = {}) {
   // On Windows libuv puts ordinary children in a kill-on-parent-exit job.
-  const child = spawn(file, args, { cwd: dirname(file), stdio: 'inherit', windowsHide: false, detached: true, env });
+  // Node's detached Windows spawn gives console executables an independent console.
+  // Keep the ChildProcess handle: never use an untrusted/recycled receipt PID to kill it.
+  const child = spawn(file, args, { cwd: dirname(file), stdio, windowsHide: false, detached: true, env });
   await new Promise((resolve, reject) => {
     child.on('error', reject);
     child.once('spawn', resolve);
@@ -51,7 +54,7 @@ export async function prepareWindowsUpdate(release, download, port) {
     const marker = randomBytes(24).toString('hex');
     await writeFile(join(stage, manifestName), JSON.stringify({ target: basename(target), port, marker,
       parentPid: process.pid, version: release.version, size: release.asset.size, digest: release.asset.digest }), { flag: 'wx' });
-    helper = await spawnExe(runner, ['--apply-software-update']);
+    helper = await spawnWindowsExecutable(runner, ['--apply-software-update'], undefined, { stdio: 'inherit' });
     const deadline = Date.now() + 15000;
     while (live(helper) && Date.now() < deadline) {
       const prepared = await readFile(join(stage, readyName), 'utf8').catch(error => {
@@ -59,7 +62,7 @@ export async function prepareWindowsUpdate(release, download, port) {
         return '';
       });
       if (prepared === marker && live(helper)) {
-        // Keep the existing console, but allow the original process to exit.
+        // The helper owns an independent console; allow the original process to exit.
         helper.unref();
         return;
       }
@@ -131,27 +134,22 @@ export async function acknowledgeWindowsRestart() {
 
 async function restart(target, port, rollback, stage) {
   const marker = join(stage, rollback ? 'rollback.pid' : 'restart.pid');
-  // cmd expands this path exactly once, inside quotes; never interpolate user paths into the command text.
-  if (/["\x00-\x1f]/.test(target)) throw new Error('程序路径不能用于自动重启');
   const env = { ...process.env, PORT: String(port), DOTA2_RESTART_EXE: target, [restartPidEnv]: marker };
   delete env[rollbackEnv];
   if (rollback) env[rollbackEnv] = '1';
-  const cmd = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
-  await new Promise((resolve, reject) => {
-    const starter = spawn(cmd, ['/d', '/v:off', '/c', 'start "" "%DOTA2_RESTART_EXE%" --serve'],
-      { cwd: dirname(target), env, detached: true, windowsHide: true, windowsVerbatimArguments: true, stdio: 'ignore', timeout: 6000 });
-    starter.on('error', reject);
-    starter.on('close', code => code === 0 ? resolve() : reject(new Error('无法在新窗口启动程序')));
-  });
-  const deadline = Date.now() + 6500;
-  while (Date.now() < deadline) {
+  return spawnWindowsExecutable(target, ['--serve'], env);
+}
+
+export async function waitForWindowsRestart(child, marker, timeout = 6500) {
+  const deadline = Date.now() + timeout;
+  while (live(child) && Date.now() < deadline) {
     const receipt = await readFile(marker, 'utf8').catch(error => {
       if (error.code !== 'ENOENT') throw error;
       return '';
     });
-    if (/^[1-9]\d{0,9}$/.test(receipt)) {
+    if (receipt === String(child.pid)) {
       await unlink(marker).catch(() => {});
-      return Number(receipt);
+      return;
     }
     await delay(125);
   }
@@ -170,13 +168,76 @@ async function launched(pid, port, version) {
   return false;
 }
 
-async function stopSpawned(pid) {
-  if (!pid || !processIsAlive(pid)) return;
-  try { process.kill(pid, 'SIGTERM'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+export async function stopWindowsExecutable(child) {
+  if (!child || !live(child)) return;
+  child.kill('SIGTERM');
   const deadline = Date.now() + 3000;
-  while (processIsAlive(pid)) {
+  while (live(child)) {
     if (Date.now() >= deadline) throw new Error('新版进程未退出，无法自动恢复');
     await delay(100);
+  }
+}
+
+async function legacyHelperRunning(directory) {
+  // Old releases wrote empty lock files. They have no PID to inspect. Query only
+  // executable paths, never command lines, and never interpolate filesystem text.
+  const powershell = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const output = await new Promise((resolve, reject) => execFile(powershell,
+    ['-NoProfile', '-NonInteractive', '-Command', '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,Name,ExecutablePath)'],
+    { windowsHide: true, timeout: 10000, maxBuffer: 4 * 1024 * 1024 },
+    (error, stdout) => error ? reject(error) : resolve(stdout)));
+  const processes = JSON.parse(output);
+  if (!Array.isArray(processes)) throw new Error('无法确认旧更新锁的持有者');
+  return processes.some(entry => {
+    if (entry.ProcessId === process.pid) return false;
+    // An inaccessible previous.exe could be a helper from another user. Fail
+    // closed rather than treat missing permissions as proof the lock is stale.
+    if (typeof entry.ExecutablePath !== 'string') return entry.Name?.toLowerCase() === previousName;
+    const path = entry.ExecutablePath;
+    return basename(path).toLowerCase() === previousName && stagePattern.test(basename(dirname(path)))
+      && dirname(dirname(path)).toLowerCase() === directory.toLowerCase();
+  });
+}
+
+export async function acquireWindowsUpdateLock(target) {
+  const directory = await realpath(dirname(target));
+  const key = createHash('sha256').update(join(directory, basename(target)).toLowerCase()).digest('hex');
+  const lockPath = join(directory, `${stagePrefix}${createHash('sha256').update(basename(target).toLowerCase()).digest('hex').slice(0, 20)}.lock`);
+  // A named pipe is a kernel lifetime lock: forced termination cannot orphan it.
+  // Serialize *all* stale-file inspection/removal under it to avoid ABA races.
+  const server = createServer(socket => socket.destroy());
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(`\\\\.\\pipe\\dota2-update-${key}`, resolve);
+  });
+  let owned = false;
+  const close = async () => {
+    try { if (owned) await unlink(lockPath); }
+    finally { await new Promise(resolve => server.close(resolve)); }
+  };
+  try {
+    const existing = await readFile(lockPath, 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (existing !== null) {
+      let record;
+      try { record = JSON.parse(existing); } catch { /* killed during metadata write, or legacy empty lock */ }
+      if (Number.isSafeInteger(record?.pid) && record.pid > 0) {
+        if (processIsAlive(record.pid)) throw new Error('另一个更新助手仍在运行');
+      } else if (await legacyHelperRunning(directory)) {
+        throw new Error('旧版更新助手仍在运行');
+      }
+      await unlink(lockPath);
+    }
+    const file = await open(lockPath, 'wx');
+    owned = true;
+    try { await file.writeFile(JSON.stringify({ pid: process.pid })); }
+    finally { await file.close(); }
+    return { close };
+  } catch (error) {
+    await close();
+    throw error;
   }
 }
 
@@ -187,9 +248,8 @@ export async function applyWindowsUpdate() {
   const ticket = await readTicket(runner);
   const target = join(dirname(stage), ticket.target);
   const next = join(stage, nextName);
-  const lockPath = join(dirname(stage), `${stagePrefix}${createHash('sha256').update(ticket.target.toLowerCase()).digest('hex').slice(0, 20)}.lock`);
   // An exclusive lock covers repeated launches of the same executable, even on different ports.
-  const lock = await open(lockPath, 'wx');
+  const lock = await acquireWindowsUpdateLock(target);
   let parentExited = false, replaced = false, child;
   try {
     const previous = await digest(runner);
@@ -204,25 +264,35 @@ export async function applyWindowsUpdate() {
     await replaceFile(next, target);
     replaced = true;
     child = await restart(target, ticket.port, false, stage);
-    if (!await launched(child, ticket.port, ticket.version)) throw new Error('新版启动验证失败');
+    await waitForWindowsRestart(child, join(stage, 'restart.pid'));
+    if (!await launched(child.pid, ticket.port, ticket.version)) throw new Error('新版启动验证失败');
+    child.unref();
     console.log(`软件已更新到 v${ticket.version}。`);
   } catch (error) {
     if (!parentExited) throw error;
     console.error(`更新失败，正在尝试恢复原版：${error.message}`);
     try {
-      await stopSpawned(child);
+      await stopWindowsExecutable(child);
       if (replaced) {
         const restore = join(stage, 'restore.exe');
         await copyFile(runner, restore, constants.COPYFILE_EXCL);
         await replaceFile(restore, target);
       }
       const fallback = await restart(target, ticket.port, true, stage);
-      if (!await launched(fallback, ticket.port, appVersion)) throw new Error('未能确认旧版已在原端口启动');
+      try {
+        await waitForWindowsRestart(fallback, join(stage, 'rollback.pid'));
+        if (!await launched(fallback.pid, ticket.port, appVersion)) throw new Error('未能确认旧版已在原端口启动');
+      } catch (error) {
+        await stopWindowsExecutable(fallback);
+        throw error;
+      } finally {
+        // A confirmed restored version must not keep the helper alive.
+        fallback.unref();
+      }
     } catch (recovery) {
       throw new Error(`${recovery.message}。原版备份仍在「${runner}」，可手动恢复。`);
     }
   } finally {
     await lock.close();
-    await unlink(lockPath).catch(() => {});
   }
 }

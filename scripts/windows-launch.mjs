@@ -1,9 +1,20 @@
 import { readFile } from 'node:fs/promises';
+import { createWriteStream, openSync } from 'node:fs';
+import { Console } from 'node:console';
 import { main } from './dota.mjs';
 import { appVersion } from './updater.mjs';
 import { acknowledgeWindowsRestart, applyWindowsUpdate, prepareWindowsUpdate, rollbackEnv } from './update-windows.mjs';
 
 const args = process.argv.slice(2);
+if (process.platform === 'win32' && args[0] === '--serve' && process.env.DOTA2_RESTART_PID_FILE) {
+  // Detached restart owns a new console, not the exiting parent's stdio handles.
+  // Reconnect server messages to that console; a missing console must not block startup.
+  try {
+    const output = createWriteStream(null, { fd: openSync('CONOUT$', 'w') });
+    output.on('error', () => {});
+    globalThis.console = new Console({ stdout: output, stderr: output });
+  } catch { /* retain the original console when output is redirected/unavailable */ }
+}
 try {
   if (args[0] === '--apply-software-update' && args.length === 1) {
     await applyWindowsUpdate();

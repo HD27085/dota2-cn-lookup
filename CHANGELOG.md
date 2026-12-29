@@ -1,5 +1,16 @@
 # 更新日志
 
+## [v1.7.1](https://github.com/HD27085/dota2-cn-lookup/releases/tag/v1.7.1) — 2026-12-29
+
+**Windows x64：** [下载独立版](https://github.com/HD27085/dota2-cn-lookup/releases/download/v1.7.1/Dota2-CN-Tool-v1.7.1-win-x64.exe)，无需安装 Node.js。
+
+### 修复：软件更新恢复
+
+- 新版启动缓慢或未能报告启动回执时，回滚前可靠地停止本次启动的进程，避免新版占用 EXE 导致旧版无法恢复。
+- 更新助手异常退出后，后续更新可安全回收遗留锁；仍在运行的更新助手继续受互斥保护。
+- 更新期间刷新网页或另开标签页后，检查更新会恢复进度轮询，并在完成后自动刷新、失败后显示错误。
+- 增加启动失败、遗留锁及前端恢复轮询的回归测试。
+
 ## [v1.7.0](https://github.com/HD27085/dota2-cn-lookup/releases/tag/v1.7.0) — 2026-12-26
 
 **Windows x64：** [下载独立版](https://github.com/HD27085/dota2-cn-lookup/releases/download/v1.7.0/Dota2-CN-Tool-v1.7.0-win-x64.exe)，无需安装 Node.js。支持自动更新的旧版也可在网页顶部点击「检查更新」。
